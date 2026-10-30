@@ -1,0 +1,60 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { DeviceService } from "@/lib/device-service";
+import { SensorService } from "@/lib/sensor-service";
+import { enforceDeviceAuth } from "@/lib/device-auth";
+
+const heartbeatSchema = z.object({
+  deviceId: z.string().min(1, "deviceId is required"),
+  uptimeSeconds: z.number().nonnegative(),
+  rssi: z.number().optional(),
+  freeHeap: z.number().optional(),
+  temperature: z.number().nullable().optional(),
+  humidity: z.number().nullable().optional(),
+  status: z.enum(["online", "offline", "connecting", "reconnecting", "error"]).optional(),
+});
+
+export async function POST(request: Request) {
+  try {
+    const authError = enforceDeviceAuth(request);
+    if (authError) return authError;
+
+    const body = await request.json();
+    const parsed = heartbeatSchema.safeParse(body);
+
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Validation failed", details: parsed.error.format() },
+        { status: 400 }
+      );
+    }
+
+    const updated = await DeviceService.processHeartbeat({
+      deviceId: parsed.data.deviceId,
+      uptimeSeconds: parsed.data.uptimeSeconds,
+      rssi: parsed.data.rssi,
+      freeHeap: parsed.data.freeHeap,
+      status: parsed.data.status,
+    });
+
+    // If heartbeat also included sensor telemetry, ingest it
+    if (parsed.data.temperature !== undefined && parsed.data.temperature !== null) {
+      await SensorService.ingestReading({
+        deviceId: parsed.data.deviceId,
+        temperature: parsed.data.temperature,
+        humidity: parsed.data.humidity ?? undefined,
+        isValid: true,
+      });
+    }
+
+    return NextResponse.json({
+      success: true,
+      deviceId: parsed.data.deviceId,
+      status: updated?.status || "online",
+      recordedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    console.error("[API /devices/heartbeat] Error:", error);
+    return NextResponse.json({ error: "Failed to process heartbeat" }, { status: 500 });
+  }
+}

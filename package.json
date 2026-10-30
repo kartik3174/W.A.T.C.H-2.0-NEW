@@ -1,0 +1,28 @@
+{
+  "name": "watch-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "W.A.T.C.H - Wildlife AI Tracking & Conservation Hub Monorepo",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=apps/web",
+    "build": "npm run build --workspace=apps/web",
+    "start": "npm run start --workspace=apps/web",
+    "lint": "npm run lint --workspace=apps/web",
+    "test": "npm run test --workspace=apps/web",
+    "ai:dev": "cd services/wildlife-ai && py -m uvicorn app.main:app --reload --port 8000"
+  },
+  "keywords": [
+    "wildlife",
+    "conservation",
+    "iot",
+    "esp32-cam",
+    "yolo",
+    "ai"
+  ],
+  "author": "W.A.T.C.H Team",
+  "license": "MIT"
+}

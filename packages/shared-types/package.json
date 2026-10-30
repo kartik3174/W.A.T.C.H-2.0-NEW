@@ -1,0 +1,19 @@
+{
+  "name": "@watch/shared-types",
+  "version": "1.0.0",
+  "description": "Shared TypeScript definitions and interfaces for W.A.T.C.H",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.5"
+  }
+}
