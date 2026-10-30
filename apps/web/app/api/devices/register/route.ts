@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { DeviceService } from "@/lib/device-service";
 import { enforceDeviceAuth } from "@/lib/device-auth";
+import { requireRole } from "@/lib/auth-service";
 
 const registerSchema = z.object({
   deviceId: z.string().min(1, "deviceId is required"),
@@ -23,8 +24,14 @@ const registerSchema = z.object({
 
 export async function POST(request: Request) {
   try {
-    const authError = enforceDeviceAuth(request);
-    if (authError) return authError;
+    // 1. Authorize: allow either physical device with X-Device-Token OR dashboard operator/admin
+    const deviceAuthError = enforceDeviceAuth(request);
+    if (deviceAuthError) {
+      const userAuth = requireRole(request, ["administrator", "operator"]);
+      if (!userAuth.authorized) {
+        return deviceAuthError;
+      }
+    }
 
     const body = await request.json();
     const parsed = registerSchema.safeParse(body);

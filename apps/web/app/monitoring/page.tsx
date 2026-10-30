@@ -38,14 +38,21 @@ function MonitoringContent() {
   useEffect(() => {
     const fetchRequestedDevice = async () => {
       try {
-        const res = await fetch("/api/devices");
+        const isHwOnly = typeof window !== "undefined" ? localStorage.getItem("watch_hardware_only") !== "false" : true;
+        const url = isHwOnly ? "/api/devices?demo=false" : "/api/devices";
+        const res = await fetch(url);
         if (res.ok) {
           const data = await res.json();
-          const list: DeviceInfo[] = data.devices || [];
+          let list: DeviceInfo[] = data.devices || [];
+          if (isHwOnly) {
+            list = list.filter((d) => !d.isDemo && !d.deviceId.startsWith("WATCH-CAM-00"));
+          }
 
           if (requestedDeviceId) {
             const found = list.find((d) => d.deviceId === requestedDeviceId);
             if (found) setSelectedDevice(found);
+          } else if (list.length === 1 && !selectedDevice) {
+            setSelectedDevice(list[0]);
           }
         }
       } catch {
@@ -56,7 +63,7 @@ function MonitoringContent() {
     };
 
     fetchRequestedDevice();
-  }, [requestedDeviceId]);
+  }, [requestedDeviceId, selectedDevice]);
 
   // Fetch telemetry for selected device
   useEffect(() => {

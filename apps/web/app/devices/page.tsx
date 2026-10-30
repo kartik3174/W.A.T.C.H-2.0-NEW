@@ -45,10 +45,15 @@ function DevicesContent() {
   const fetchDevices = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/devices");
+      const isHwOnly = typeof window !== "undefined" ? localStorage.getItem("watch_hardware_only") !== "false" : true;
+      const url = isHwOnly ? "/api/devices?demo=false" : "/api/devices";
+      const res = await fetch(url);
       if (res.ok) {
         const data = await res.json();
-        const list: DeviceInfo[] = data.devices || [];
+        let list: DeviceInfo[] = data.devices || [];
+        if (isHwOnly) {
+          list = list.filter((d) => !d.isDemo && !d.deviceId.startsWith("WATCH-CAM-00"));
+        }
 
         // Auto-select if deviceId is provided in URL
         if (urlDeviceId) {
@@ -57,6 +62,9 @@ function DevicesContent() {
             setSelectedDevice(match);
             setNameInput(match.deviceName);
           }
+        } else if (list.length === 1 && !selectedDevice) {
+          setSelectedDevice(list[0]);
+          setNameInput(list[0].deviceName);
         }
       }
     } catch {
@@ -64,7 +72,7 @@ function DevicesContent() {
     } finally {
       setLoading(false);
     }
-  }, [urlDeviceId]);
+  }, [urlDeviceId, selectedDevice]);
 
   useEffect(() => {
     fetchDevices();
