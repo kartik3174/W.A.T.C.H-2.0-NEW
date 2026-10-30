@@ -3,6 +3,8 @@ import { EventService } from "@/lib/event-service";
 import { AlertService } from "@/lib/alert-service";
 import { DetectedWildlife } from "@watch/shared-types";
 import { isDemoMode } from "@/lib/device-service";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limiter";
+import { MAX_IMAGE_SIZE_BYTES } from "@/lib/storage-service";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +27,25 @@ const DEMO_SIMULATION_CATALOG = [
 
 export async function POST(request: Request) {
   try {
+    const clientIp = getClientIp(request);
+    const rateCheck = checkRateLimit(clientIp, {
+      maxRequests: 60,
+      windowSeconds: 60,
+      prefix: "ai_detect",
+    });
+
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Inference rate limit exceeded. Please wait ${rateCheck.resetSeconds} seconds.`,
+          totalDetections: 0,
+          detections: [],
+        },
+        { status: 429 }
+      );
+    }
+
     const contentType = request.headers.get("content-type") || "";
     let imageBase64: string | undefined;
     let deviceId: string | undefined;
@@ -35,6 +56,18 @@ export async function POST(request: Request) {
       imageBase64 = json.imageBase64;
       deviceId = json.deviceId;
       simulatePassage = json.simulatePassage;
+
+      if (imageBase64 && imageBase64.length > (MAX_IMAGE_SIZE_BYTES * 4) / 3 + 1024) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Image payload exceeds maximum allowed size of ${MAX_IMAGE_SIZE_BYTES / (1024 * 1024)}MB.`,
+            totalDetections: 0,
+            detections: [],
+          },
+          { status: 413 }
+        );
+      }
     } else if (contentType.includes("multipart/form-data")) {
       const formData = await request.formData();
       const file = formData.get("image") as Blob | null;
@@ -42,6 +75,17 @@ export async function POST(request: Request) {
       simulatePassage = formData.get("simulatePassage") as string | undefined;
 
       if (file) {
+        if (file.size > MAX_IMAGE_SIZE_BYTES) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `Image payload exceeds maximum allowed size of ${MAX_IMAGE_SIZE_BYTES / (1024 * 1024)}MB.`,
+              totalDetections: 0,
+              detections: [],
+            },
+            { status: 413 }
+          );
+        }
         const buffer = Buffer.from(await file.arrayBuffer());
         imageBase64 = buffer.toString("base64");
       }
@@ -230,8 +274,13 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error("[API /ai/detect] Error:", error);
+    const isProduction = process.env.NODE_ENV === "production";
     return NextResponse.json(
-      { error: "Detection processing failed", details: String(error) },
+      {
+        error: "DetectionProcessingFailed",
+        message: "An error occurred while processing AI detection.",
+        ...(isProduction ? {} : { details: String(error) }),
+      },
       { status: 500 }
     );
   }

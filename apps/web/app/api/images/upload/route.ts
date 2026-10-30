@@ -2,12 +2,16 @@ import { NextResponse } from "next/server";
 import { StorageService, sanitizeIdentifier, MAX_IMAGE_SIZE_BYTES } from "@/lib/storage-service";
 import { enforceDeviceAuth } from "@/lib/device-auth";
 import { isDemoMode } from "@/lib/device-service";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limiter";
+
+export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
   try {
     const authError = enforceDeviceAuth(request);
     if (authError) return authError;
 
+    const clientIp = getClientIp(request);
     const contentType = request.headers.get("content-type") || "";
     let buffer: Buffer | null = null;
     let deviceId = "";
@@ -46,6 +50,14 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Missing required 'imageBase64' in JSON payload." }, { status: 400 });
       }
 
+      // Check approximate base64 payload size before full buffer allocation
+      if (json.imageBase64.length > (MAX_IMAGE_SIZE_BYTES * 4) / 3 + 1024) {
+        return NextResponse.json(
+          { error: `Payload exceeds ${MAX_IMAGE_SIZE_BYTES / (1024 * 1024)}MB maximum limit.` },
+          { status: 413 }
+        );
+      }
+
       buffer = Buffer.from(json.imageBase64, "base64");
       declaredType = json.contentType || "image/jpeg";
     } else {
@@ -73,6 +85,23 @@ export async function POST(request: Request) {
       );
     }
 
+    // Rate limiting: 60 uploads per minute per device
+    const rateCheck = checkRateLimit(deviceId || clientIp, {
+      maxRequests: 60,
+      windowSeconds: 60,
+      prefix: "img_upload",
+    });
+
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        {
+          error: "TooManyRequests",
+          message: `Upload rate limit exceeded. Retry after ${rateCheck.resetSeconds} seconds.`,
+        },
+        { status: 429 }
+      );
+    }
+
     // Demo handling
     if (isDemoParam) {
       if (!isDemoMode()) {
@@ -94,6 +123,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Image buffer is empty." }, { status: 400 });
     }
 
+    if (buffer.length > MAX_IMAGE_SIZE_BYTES) {
+      return NextResponse.json(
+        { error: `Image size exceeds ${MAX_IMAGE_SIZE_BYTES / (1024 * 1024)}MB limit.` },
+        { status: 413 }
+      );
+    }
+
     const stored = await StorageService.saveImage(buffer, deviceId, eventId, declaredType);
 
     return NextResponse.json({
@@ -107,7 +143,7 @@ export async function POST(request: Request) {
   } catch (error: any) {
     console.error("[API /images/upload] Error:", error?.message || error);
     return NextResponse.json(
-      { error: "UploadFailed", message: error?.message || "Failed to process image upload." },
+      { error: "UploadFailed", message: "Failed to process image upload." },
       { status: 500 }
     );
   }

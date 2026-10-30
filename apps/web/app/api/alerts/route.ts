@@ -1,12 +1,18 @@
 import { NextResponse } from "next/server";
 import { AlertService } from "@/lib/alert-service";
+import { requireRole } from "@/lib/auth-service";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   try {
+    const auth = requireRole(request, ["administrator", "operator", "viewer"]);
+    if (!auth.authorized) {
+      return NextResponse.json({ error: auth.status === 401 ? "Unauthorized" : "Forbidden", message: auth.error }, { status: auth.status });
+    }
+
     const { searchParams } = new URL(request.url);
-    const limit = searchParams.get("limit") ? parseInt(searchParams.get("limit")!, 10) : 50;
+    const limit = searchParams.get("limit") ? Math.min(parseInt(searchParams.get("limit")!, 10), 100) : 50;
     const alerts = await AlertService.getAlerts(limit);
     return NextResponse.json({ alerts, unreadCount: alerts.filter((a) => !a.read).length });
   } catch (error) {
@@ -17,6 +23,11 @@ export async function GET(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
+    const auth = requireRole(request, ["administrator", "operator"]);
+    if (!auth.authorized) {
+      return NextResponse.json({ error: auth.status === 401 ? "Unauthorized" : "Forbidden", message: auth.error }, { status: auth.status });
+    }
+
     const body = await request.json();
     const { alertId } = body;
 

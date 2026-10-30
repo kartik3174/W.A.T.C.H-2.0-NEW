@@ -79,6 +79,10 @@ public:
     std::function<void()> onBuzzerOnHandler = nullptr,
     std::function<void()> onBuzzerOffHandler = nullptr
   ) {
+    // Enable collection of security headers for authentication validation
+    const char* headerkeys[] = {"X-Device-Token", "Authorization"};
+    _server->collectHeaders(headerkeys, 2);
+
     _server->on("/", HTTP_GET, onStatusHandler);
     _server->on("/status", HTTP_GET, onStatusHandler);
     _server->on("/sensors", HTTP_GET, onSensorsHandler);

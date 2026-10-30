@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <HTTPClient.h>
 #include <WiFiClient.h>
+#include <WiFiClientSecure.h>
 #include "esp_camera.h"
 #include "mbedtls/base64.h"
 
@@ -13,6 +14,16 @@ private:
   String _deviceToken;
   String _deviceId;
 
+  bool initConnection(HTTPClient& http, WiFiClient& plainClient, WiFiClientSecure& secureClient, const String& url) {
+    if (url.startsWith("https://")) {
+      #ifdef BACKEND_ROOT_CA
+      secureClient.setCACert(BACKEND_ROOT_CA);
+      #endif
+      return http.begin(secureClient, url);
+    }
+    return http.begin(plainClient, url);
+  }
+
 public:
   ApiManager(const String& baseUrl, const String& deviceToken, const String& deviceId)
     : _baseUrl(baseUrl), _deviceToken(deviceToken), _deviceId(deviceId) {}
@@ -20,11 +31,12 @@ public:
   bool registerDevice(const String& ipAddress, const String& macAddress, const String& fwVersion) {
     if (WiFi.status() != WL_CONNECTED) return false;
 
-    WiFiClient client;
+    WiFiClient plainClient;
+    WiFiClientSecure secureClient;
     HTTPClient http;
     String url = _baseUrl + "/api/devices/register";
 
-    if (!http.begin(client, url)) {
+    if (!initConnection(http, plainClient, secureClient, url)) {
       Serial.println(F("[API] Failed to connect to registration endpoint."));
       return false;
     }
@@ -59,11 +71,12 @@ public:
   bool sendHeartbeat(unsigned long uptimeSec, int rssi, uint32_t freeHeap, float temp, float hum, bool sensorValid) {
     if (WiFi.status() != WL_CONNECTED) return false;
 
-    WiFiClient client;
+    WiFiClient plainClient;
+    WiFiClientSecure secureClient;
     HTTPClient http;
     String url = _baseUrl + "/api/devices/heartbeat";
 
-    if (!http.begin(client, url)) return false;
+    if (!initConnection(http, plainClient, secureClient, url)) return false;
 
     http.addHeader("Content-Type", "application/json");
     http.addHeader("X-Device-Token", _deviceToken);
@@ -92,11 +105,12 @@ public:
   bool sendSensorReading(float temp, float hum, bool isValid) {
     if (WiFi.status() != WL_CONNECTED) return false;
 
-    WiFiClient client;
+    WiFiClient plainClient;
+    WiFiClientSecure secureClient;
     HTTPClient http;
     String url = _baseUrl + "/api/sensors/ingest";
 
-    if (!http.begin(client, url)) return false;
+    if (!initConnection(http, plainClient, secureClient, url)) return false;
 
     http.addHeader("Content-Type", "application/json");
     http.addHeader("X-Device-Token", _deviceToken);
@@ -125,11 +139,12 @@ public:
       return false;
     }
 
-    WiFiClient client;
+    WiFiClient plainClient;
+    WiFiClientSecure secureClient;
     HTTPClient http;
     String url = _baseUrl + "/api/events/motion";
 
-    if (!http.begin(client, url)) {
+    if (!initConnection(http, plainClient, secureClient, url)) {
       Serial.println(F("[API] Could not connect to motion event endpoint."));
       return false;
     }

@@ -1,0 +1,16 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Captures: Private wildlife and security captures
+    // Only authenticated users can read; direct client uploads are prohibited (handled via server API)
+    match /captures/{deviceId}/{imageName} {
+      allow read: if isAuthenticated();
+      allow write: if false; // All writes are validated and saved via server-side Admin SDK
+    }
+  }
+}

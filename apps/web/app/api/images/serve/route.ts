@@ -1,18 +1,37 @@
 import { NextResponse } from "next/server";
 import { StorageService, sanitizeIdentifier } from "@/lib/storage-service";
+import { requireRole } from "@/lib/auth-service";
 
 export const dynamic = "force-dynamic";
 
+const ALLOWED_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp"]);
+
 export async function GET(request: Request) {
   try {
+    // Require authenticated session to view private captures
+    const auth = requireRole(request, ["administrator", "operator", "viewer"]);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { error: auth.status === 401 ? "Unauthorized" : "Forbidden", message: auth.error },
+        { status: auth.status }
+      );
+    }
+
     const { searchParams } = new URL(request.url);
     const deviceId = searchParams.get("deviceId");
     const eventId = searchParams.get("eventId");
-    const ext = searchParams.get("ext") || "jpg";
+    const rawExt = (searchParams.get("ext") || "jpg").toLowerCase().trim();
 
     if (!deviceId || !eventId) {
       return NextResponse.json(
         { error: "Missing required query parameters: 'deviceId' and 'eventId'." },
+        { status: 400 }
+      );
+    }
+
+    if (!ALLOWED_EXTENSIONS.has(rawExt)) {
+      return NextResponse.json(
+        { error: "InvalidExtension", message: "Only jpg, png, or webp extensions are supported." },
         { status: 400 }
       );
     }
@@ -29,7 +48,7 @@ export async function GET(request: Request) {
       );
     }
 
-    const fileResult = await StorageService.getLocalImageFile(safeDeviceId, safeEventId, ext);
+    const fileResult = await StorageService.getLocalImageFile(safeDeviceId, safeEventId, rawExt);
     if (!fileResult) {
       return NextResponse.json(
         { error: "ImageNotFound", message: "Requested capture file does not exist." },
@@ -48,7 +67,7 @@ export async function GET(request: Request) {
     });
   } catch (error: any) {
     return NextResponse.json(
-      { error: "InternalError", message: error.message || "Failed to serve image." },
+      { error: "InternalError", message: "Failed to serve image." },
       { status: 500 }
     );
   }

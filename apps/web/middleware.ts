@@ -1,31 +1,79 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
-// Cryptographic verification in Next.js Edge Middleware
-function hasValidSessionCookie(request: NextRequest): boolean {
+interface SessionPayload {
+  uid: string;
+  email: string;
+  role: "administrator" | "operator" | "viewer";
+  displayName: string;
+  exp: number;
+}
+
+/**
+ * Cryptographic HMAC-SHA256 signature verification in Next.js Middleware.
+ * Compatible with Edge and Node runtimes via standard Web Crypto API.
+ */
+async function getValidatedSession(request: NextRequest): Promise<SessionPayload | null> {
   const sessionCookie = request.cookies.get("watch_session");
   if (!sessionCookie || !sessionCookie.value) {
-    return false;
+    return null;
   }
 
-  // Token is format: base64urlPayload.signature
-  const parts = sessionCookie.value.split(".");
-  if (parts.length !== 2) return false;
+  const token = sessionCookie.value;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [payloadStr, signature] = parts;
 
   try {
-    const payloadJson = Buffer.from(parts[0], "base64url").toString("utf8");
-    const payload = JSON.parse(payloadJson);
+    const secret = process.env.SESSION_SECRET || "watch-session-secret-change-in-production-salt-9812739";
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      "raw",
+      encoder.encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"]
+    );
+
+    const sigBuffer = await crypto.subtle.sign("HMAC", key, encoder.encode(payloadStr));
+    const uint8 = new Uint8Array(sigBuffer);
+    let binary = "";
+    for (let i = 0; i < uint8.byteLength; i++) {
+      binary += String.fromCharCode(uint8[i]);
+    }
+    const expectedSig = btoa(binary)
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+
+    if (signature !== expectedSig) {
+      return null; // Forged signature
+    }
+
+    // Decode base64url payload
+    let base64 = payloadStr.replace(/-/g, "+").replace(/_/g, "/");
+    while (base64.length % 4) {
+      base64 += "=";
+    }
+    const jsonStr = atob(base64);
+    const payload = JSON.parse(jsonStr) as SessionPayload;
+
     const now = Math.floor(Date.now() / 1000);
     if (!payload.exp || payload.exp < now) {
-      return false; // Expired
+      return null; // Expired session
     }
-    return Boolean(payload.uid && payload.email && payload.role);
+
+    if (!payload.uid || !payload.email || !payload.role) {
+      return null;
+    }
+
+    return payload;
   } catch {
-    return false;
+    return null;
   }
 }
 
-export function middleware(request: NextRequest) {
+export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   // 1. Allow public static assets and auth routes
@@ -40,7 +88,7 @@ export function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // 2. Allow device hardware ingestion routes (these are strictly authenticated via X-Device-Token in their route handlers)
+  // 2. Allow device hardware ingestion routes (strictly authenticated via X-Device-Token in route handlers)
   if (
     pathname.startsWith("/api/devices/register") ||
     pathname.startsWith("/api/devices/heartbeat") ||
@@ -51,26 +99,40 @@ export function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // 3. User APIs: check session cookie and return 401 if unauthenticated
+  // 3. User APIs: check session cookie and enforce authentication & authorization
   if (pathname.startsWith("/api/")) {
-    const authenticated = hasValidSessionCookie(request);
-    if (!authenticated) {
+    const session = await getValidatedSession(request);
+    if (!session) {
       return NextResponse.json(
         { error: "Unauthorized", message: "User authentication required. Please sign in to W.A.T.C.H." },
         { status: 401 }
       );
     }
+
+    // Enforce administrative privileges on admin routes
+    if (pathname.startsWith("/api/admin/") && session.role !== "administrator") {
+      return NextResponse.json(
+        { error: "Forbidden", message: "Administrator role required for this operation." },
+        { status: 403 }
+      );
+    }
+
     return NextResponse.next();
   }
 
   // 4. Protected UI Pages: Redirect unauthenticated users to /login
-  const authenticated = hasValidSessionCookie(request);
-  if (!authenticated) {
+  const session = await getValidatedSession(request);
+  if (!session) {
     const loginUrl = new URL("/login", request.url);
     if (pathname !== "/" && pathname !== "/dashboard") {
       loginUrl.searchParams.set("from", pathname);
     }
     return NextResponse.redirect(loginUrl);
+  }
+
+  // Restrict admin dashboard pages to administrator role
+  if (pathname.startsWith("/admin") && session.role !== "administrator") {
+    return NextResponse.redirect(new URL("/dashboard", request.url));
   }
 
   return NextResponse.next();

@@ -1,0 +1,45 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper function: Check if request is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.role == 'administrator';
+    }
+
+    // Devices: Authenticated users can read. Direct writes from client blocked (Admin SDK only)
+    match /devices/{deviceId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    // Sensor Readings: Authenticated users can read. Direct writes blocked
+    match /sensorReadings/{readingId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    // Motion Events: Authenticated users can read. Direct writes blocked
+    match /motionEvents/{eventId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    // Alerts: Authenticated users can read and mark as read
+    match /alerts/{alertId} {
+      allow read: if isAuthenticated();
+      allow update: if isAuthenticated() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow create, delete: if false;
+    }
+
+    // User accounts collection: Only administrators or server Admin SDK
+    match /authorized_users/{userEmail} {
+      allow read: if isAuthenticated() && (request.auth.token.email == userEmail || isAdmin());
+      allow write: if false; // Managed exclusively via server-side Admin SDK
+    }
+  }
+}

@@ -1,38 +1,45 @@
 import { NextResponse } from "next/server";
-import { AuthService, verifySessionToken, UserRole } from "@/lib/auth-service";
+import { AuthService, getSessionFromRequest, isStrongPassword, UserRole } from "@/lib/auth-service";
 
 export const dynamic = "force-dynamic";
 
-function getAdminSession(request: Request) {
-  const cookieHeader = request.headers.get("cookie") || "";
-  const match = cookieHeader.match(/watch_session=([^;]+)/);
-  const token = match ? match[1] : null;
-  if (!token) return null;
-  const session = verifySessionToken(token);
-  if (!session || session.role !== "administrator") return null;
-  return session;
+function checkAdminAuth(request: Request): { authorized: boolean; status: number; error: string; session?: any } {
+  const session = getSessionFromRequest(request);
+  if (!session) {
+    return {
+      authorized: false,
+      status: 401,
+      error: "Authentication required. Please sign in to W.A.T.C.H.",
+    };
+  }
+  if (session.role !== "administrator") {
+    return {
+      authorized: false,
+      status: 403,
+      error: "Only system administrators can access user management.",
+    };
+  }
+  return { authorized: true, status: 200, error: "", session };
 }
 
 export async function GET(request: Request) {
-  const admin = getAdminSession(request);
-  if (!admin) {
-    return NextResponse.json(
-      { error: "Forbidden", message: "Only system administrators can access user management." },
-      { status: 403 }
-    );
+  const auth = checkAdminAuth(request);
+  if (!auth.authorized) {
+    return NextResponse.json({ error: auth.status === 401 ? "Unauthorized" : "Forbidden", message: auth.error }, { status: auth.status });
   }
 
-  const users = await AuthService.listAuthorizedUsers();
-  return NextResponse.json({ success: true, users });
+  try {
+    const users = await AuthService.listAuthorizedUsers();
+    return NextResponse.json({ success: true, users });
+  } catch (error: any) {
+    return NextResponse.json({ error: "InternalError", message: "Failed to list users." }, { status: 500 });
+  }
 }
 
 export async function POST(request: Request) {
-  const admin = getAdminSession(request);
-  if (!admin) {
-    return NextResponse.json(
-      { error: "Forbidden", message: "Only system administrators can provision new accounts." },
-      { status: 403 }
-    );
+  const auth = checkAdminAuth(request);
+  if (!auth.authorized) {
+    return NextResponse.json({ error: auth.status === 401 ? "Unauthorized" : "Forbidden", message: auth.error }, { status: auth.status });
   }
 
   try {
@@ -53,9 +60,10 @@ export async function POST(request: Request) {
       );
     }
 
-    if (password.length < 8) {
+    const strength = isStrongPassword(password);
+    if (!strength.valid) {
       return NextResponse.json(
-        { error: "WeakPassword", message: "Password must be at least 8 characters long." },
+        { error: "WeakPassword", message: strength.error || "Password does not meet complexity requirements." },
         { status: 400 }
       );
     }
@@ -77,12 +85,9 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-  const admin = getAdminSession(request);
-  if (!admin) {
-    return NextResponse.json(
-      { error: "Forbidden", message: "Only system administrators can modify accounts." },
-      { status: 403 }
-    );
+  const auth = checkAdminAuth(request);
+  if (!auth.authorized) {
+    return NextResponse.json({ error: auth.status === 401 ? "Unauthorized" : "Forbidden", message: auth.error }, { status: auth.status });
   }
 
   try {
@@ -97,7 +102,7 @@ export async function PATCH(request: Request) {
     }
 
     // Prevent administrator from disabling their own account
-    if (email.toLowerCase() === admin.email.toLowerCase() && disabled) {
+    if (email.toLowerCase() === auth.session.email.toLowerCase() && disabled) {
       return NextResponse.json(
         { error: "OperationForbidden", message: "You cannot disable your own administrator account." },
         { status: 400 }

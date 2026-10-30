@@ -254,11 +254,31 @@ void handleSensors() {
   s->send(200, "application/json", json);
 }
 
+bool isAuthorizedEndpoint(WebServer* s) {
+  #ifdef API_DEVICE_TOKEN
+  String expected = String(API_DEVICE_TOKEN);
+  if (expected.length() > 0 && expected != "YOUR_SECURE_DEVICE_TOKEN_FROM_SERVER_ENV") {
+    if (s->hasHeader("X-Device-Token") && s->header("X-Device-Token") == expected) {
+      return true;
+    }
+    if (s->hasArg("token") && s->arg("token") == expected) {
+      return true;
+    }
+    return false;
+  }
+  #endif
+  return true;
+}
+
 // -------------------------------------------------------------------------
 // HTTP Handler: /capture (Single JPEG Snapshot)
 // -------------------------------------------------------------------------
 void handleCapture() {
   WebServer* s = network.getServer();
+  if (!isAuthorizedEndpoint(s)) {
+    s->send(401, "application/json", "{\"error\":\"Unauthorized\",\"message\":\"Authentication token required for remote capture\"}");
+    return;
+  }
 
   camera_fb_t* fb = nullptr;
   if (cameraMutex && xSemaphoreTake(cameraMutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
@@ -292,22 +312,30 @@ void handleCapture() {
 // HTTP Handler: /buzzer/on & /buzzer/off
 // -------------------------------------------------------------------------
 void handleBuzzerOn() {
+  WebServer* s = network.getServer();
+  if (!isAuthorizedEndpoint(s)) {
+    s->send(401, "application/json", "{\"error\":\"Unauthorized\",\"message\":\"Authentication token required for buzzer trigger\"}");
+    return;
+  }
   #if ENABLE_BUZZER_ON_DETECT
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, HIGH);
   Serial.println(F("[Buzzer] Remote trigger: Buzzer activated"));
   #endif
-  WebServer* s = network.getServer();
   s->sendHeader("Access-Control-Allow-Origin", "*");
   s->send(200, "application/json", "{\"buzzer\":true}");
 }
 
 void handleBuzzerOff() {
+  WebServer* s = network.getServer();
+  if (!isAuthorizedEndpoint(s)) {
+    s->send(401, "application/json", "{\"error\":\"Unauthorized\",\"message\":\"Authentication token required for buzzer trigger\"}");
+    return;
+  }
   #if ENABLE_BUZZER_ON_DETECT
   digitalWrite(BUZZER_PIN, LOW);
   Serial.println(F("[Buzzer] Remote trigger: Buzzer silenced"));
   #endif
-  WebServer* s = network.getServer();
   s->sendHeader("Access-Control-Allow-Origin", "*");
   s->send(200, "application/json", "{\"buzzer\":false}");
 }
