@@ -2,9 +2,21 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { SensorService } from "@/lib/sensor-service";
 import { enforceDeviceAuth } from "@/lib/device-auth";
+import { sanitizeIdentifier } from "@/lib/storage-service";
 
 const ingestSchema = z.object({
-  deviceId: z.string().min(1, "deviceId is required"),
+  deviceId: z
+    .string()
+    .trim()
+    .min(1, "deviceId is required")
+    .refine((val) => {
+      try {
+        sanitizeIdentifier(val);
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Invalid deviceId format"),
   temperature: z.number().nullable().optional(),
   humidity: z.number().nullable().optional(),
   isValid: z.boolean().default(true),

@@ -11,7 +11,40 @@ import { DEMO_DEVICES } from "./mock-data";
 export const OFFLINE_THRESHOLD_MS = 90 * 1000;
 
 // In-Memory store for development without Firebase
-const inMemoryDevices = new Map<string, DeviceInfo>();
+const initialHardwareNode: DeviceInfo = {
+  deviceId: "WATCH-CAM-001",
+  deviceName: "WATCH-CAM-001",
+  ipAddress: "10.101.3.205",
+  macAddress: "A4:F0:0F:73:B7:00",
+  status: "online",
+  lastSeen: new Date().toISOString(),
+  createdAt: new Date().toISOString(),
+  streamUrl: "http://10.101.3.205:81/stream",
+  snapshotUrl: "http://10.101.3.205/capture",
+  isDemo: false,
+  metadata: {
+    firmwareVersion: "1.0.0",
+    hardwareModel: "AI-Thinker ESP32-CAM",
+    cameraSensor: "OV3660",
+    flashLedPin: 4,
+  },
+  capabilities: {
+    hasCamera: true,
+    hasPIR: true,
+    hasDHT11: true,
+    hasMicroSD: false,
+    supportsMjpegStream: true,
+  },
+};
+
+declare global {
+  var __watchInMemoryDevices: Map<string, DeviceInfo> | undefined;
+}
+const inMemoryDevices: Map<string, DeviceInfo> =
+  globalThis.__watchInMemoryDevices ??
+  (globalThis.__watchInMemoryDevices = new Map<string, DeviceInfo>([
+    ["WATCH-CAM-001", initialHardwareNode],
+  ]));
 
 export function calculateDeviceStatus(lastSeenIso: string, reportedStatus?: DeviceStatus): DeviceStatus {
   try {
@@ -46,7 +79,7 @@ export class DeviceService {
     if (isFirebaseConfigured()) {
       const db = getAdminFirestore()!;
       const snapshot = await db.collection("devices").get();
-      realDevices = snapshot.docs.map((doc) => {
+      realDevices = snapshot.docs.map((doc: { data: () => unknown }) => {
         const data = doc.data() as DeviceInfo;
         return {
           ...data,
@@ -139,7 +172,7 @@ export class DeviceService {
       metadata: {
         firmwareVersion: payload.firmwareVersion || "1.0.0",
         hardwareModel: payload.metadata?.hardwareModel || "AI-Thinker ESP32-CAM",
-        cameraSensor: payload.metadata?.cameraSensor || "OV2640",
+        cameraSensor: payload.metadata?.cameraSensor || "OV3660",
         flashLedPin: 4,
         ...payload.metadata,
       },
@@ -184,7 +217,7 @@ export class DeviceService {
           metadata: {
             firmwareVersion: "1.0.0",
             hardwareModel: "AI-Thinker ESP32-CAM",
-            cameraSensor: "OV2640",
+            cameraSensor: "OV3660",
           },
           capabilities: {
             hasCamera: true,
@@ -222,7 +255,7 @@ export class DeviceService {
         metadata: {
           firmwareVersion: "1.0.0",
           hardwareModel: "AI-Thinker ESP32-CAM",
-          cameraSensor: "OV2640",
+          cameraSensor: "OV3660",
         },
         capabilities: {
           hasCamera: true,

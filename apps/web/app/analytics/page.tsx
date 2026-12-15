@@ -5,6 +5,7 @@ import { TemperatureChart } from "@/components/charts/TemperatureChart";
 import { HumidityChart } from "@/components/charts/HumidityChart";
 import { SensorService } from "@/lib/sensor-service";
 import { BarChart3, Clock, Cpu, Info, CheckCircle2 } from "lucide-react";
+import { formatShortTime, formatTimestamp } from "@/lib/utils";
 
 export const revalidate = 0;
 
@@ -16,12 +17,12 @@ export default async function AnalyticsPage() {
   const sensorHistory = await SensorService.getHistory(24);
 
   const tempChartData = sensorHistory.map((s) => ({
-    time: new Date(s.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    time: formatShortTime(s.timestamp),
     temperature: s.temperature,
   }));
 
   const humChartData = sensorHistory.map((s) => ({
-    time: new Date(s.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    time: formatShortTime(s.timestamp),
     humidity: s.humidity,
   }));
 
@@ -96,8 +97,8 @@ export default async function AnalyticsPage() {
                   <td className="py-2.5 px-4 font-bold text-emerald-400">
                     {d.availabilityPercent}%
                   </td>
-                  <td className="py-2.5 px-4 text-[#769381]">
-                    {new Date(d.lastHeartbeat).toLocaleString()}
+                  <td className="py-2.5 px-4 text-[#769381]" suppressHydrationWarning>
+                    {formatTimestamp(d.lastHeartbeat)}
                   </td>
                 </tr>
               ))}

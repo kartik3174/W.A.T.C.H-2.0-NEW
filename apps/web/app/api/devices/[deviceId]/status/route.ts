@@ -1,12 +1,29 @@
 import { NextResponse } from "next/server";
 import { DeviceService } from "@/lib/device-service";
+import { requireRole } from "@/lib/auth-service";
+import { sanitizeIdentifier } from "@/lib/storage-service";
 
 export async function GET(
   request: Request,
-  { params }: { params: { deviceId: string } }
+  { params }: { params: Promise<{ deviceId: string }> }
 ) {
   try {
-    const { deviceId } = params;
+    const auth = requireRole(request, ["administrator", "operator", "viewer"]);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { error: auth.status === 401 ? "Unauthorized" : "Forbidden", message: auth.error },
+        { status: auth.status }
+      );
+    }
+
+    const resolvedParams = await params;
+    let deviceId: string;
+    try {
+      deviceId = sanitizeIdentifier(resolvedParams.deviceId);
+    } catch {
+      return NextResponse.json({ error: "Invalid deviceId format" }, { status: 400 });
+    }
+
     const device = await DeviceService.getDeviceById(deviceId);
 
     if (!device) {

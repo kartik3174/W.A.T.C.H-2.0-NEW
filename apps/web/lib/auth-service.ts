@@ -394,7 +394,7 @@ export class AuthService {
     if (isFirebaseConfigured()) {
       const db = getAdminFirestore()!;
       const snap = await db.collection("authorized_users").get();
-      return snap.docs.map((d) => {
+      return snap.docs.map((d: { data: () => unknown }) => {
         const { passwordHash, salt, ...safe } = d.data() as UserAccount;
         return safe;
       });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   LayoutGrid,
   List,
@@ -22,14 +22,37 @@ interface ImageGalleryGridProps {
 }
 
 export function ImageGalleryGrid({ events, devices }: ImageGalleryGridProps) {
+  const [liveEvents, setLiveEvents] = useState<MotionEvent[]>(events);
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedDevice, setSelectedDevice] = useState<string>("all");
   const [wildlifeOnly, setWildlifeOnly] = useState(false);
   const [selectedEvent, setSelectedEvent] = useState<MotionEvent | null>(null);
 
+  useEffect(() => {
+    setLiveEvents(events);
+  }, [events]);
+
+  useEffect(() => {
+    let active = true;
+    const isHwOnly =
+      typeof window !== "undefined" ? localStorage.getItem("watch_hardware_only") !== "false" : true;
+    const url = isHwOnly ? "/api/events?limit=200&demo=false" : "/api/events?limit=200";
+    fetch(url, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.events && Array.isArray(data.events)) {
+          setLiveEvents(data.events);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Filter events
-  const filteredEvents = events.filter((evt) => {
+  const filteredEvents = liveEvents.filter((evt) => {
     if (selectedDevice !== "all" && evt.deviceId !== selectedDevice) {
       return false;
     }

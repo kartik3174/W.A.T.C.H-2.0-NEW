@@ -1,10 +1,15 @@
 import { DHT11Reading, SensorIngestPayload, SensorHistoryPoint } from "@watch/shared-types";
+import type { Query, QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { getAdminFirestore, isFirebaseConfigured } from "./firebase/admin";
 import { DEMO_SENSOR_READINGS } from "./mock-data";
-import { isDemoMode } from "./device-service";
+import { isDemoMode, DeviceService } from "./device-service";
 import { AlertService } from "./alert-service";
 
-const inMemorySensors: DHT11Reading[] = [];
+declare global {
+  var __watchInMemorySensors: DHT11Reading[] | undefined;
+}
+const inMemorySensors: DHT11Reading[] =
+  globalThis.__watchInMemorySensors ?? (globalThis.__watchInMemorySensors = []);
 
 export interface ValidationResult {
   valid: boolean;
@@ -81,7 +86,7 @@ export class SensorService {
     let realReading: DHT11Reading | null = null;
     if (isFirebaseConfigured()) {
       const db = getAdminFirestore()!;
-      let query: FirebaseFirestore.Query = db.collection("sensorReadings").orderBy("timestamp", "desc");
+      let query: Query = db.collection("sensorReadings").orderBy("timestamp", "desc");
       if (deviceId) {
         query = db.collection("sensorReadings").where("deviceId", "==", deviceId).orderBy("timestamp", "desc");
       }
@@ -97,6 +102,44 @@ export class SensorService {
         } else {
           realReading = inMemorySensors[inMemorySensors.length - 1];
         }
+      }
+    }
+
+    // In Hardware Mode: if no recent reading is available, probe the live ESP32-CAM node directly if device exists
+    if (!demo && (!realReading || Date.now() - new Date(realReading.timestamp).getTime() > 10000)) {
+      try {
+        const targetId = deviceId || "WATCH-CAM-001";
+        const device = await DeviceService.getDeviceById(targetId, false);
+        if (device && device.ipAddress) {
+          const ip = device.ipAddress;
+          const deviceToken = process.env.API_DEVICE_TOKEN?.trim();
+          const headers: Record<string, string> = {};
+          if (deviceToken) {
+            headers["X-Device-Token"] = deviceToken;
+          }
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 1500);
+          const res = await fetch(`http://${ip}/sensors`, {
+            cache: "no-store",
+            headers,
+            signal: controller.signal,
+          });
+          clearTimeout(timeout);
+          if (res.ok) {
+            const live = await res.json();
+            if (live && live.isValid !== undefined) {
+              const ingested = await SensorService.ingestReading({
+                deviceId: targetId,
+                temperature: live.temperature,
+                humidity: live.humidity,
+                isValid: live.isValid,
+              });
+              realReading = ingested.reading;
+            }
+          }
+        }
+      } catch {
+        // ESP32 unreachable or offline
       }
     }
 
@@ -125,12 +168,12 @@ export class SensorService {
     let realPoints: SensorHistoryPoint[] = [];
     if (isFirebaseConfigured()) {
       const db = getAdminFirestore()!;
-      let query: FirebaseFirestore.Query = db.collection("sensorReadings").orderBy("timestamp", "desc");
+      let query: Query = db.collection("sensorReadings").orderBy("timestamp", "desc");
       if (options?.deviceId) {
         query = query.where("deviceId", "==", options.deviceId);
       }
       const snap = await query.limit(limit).get();
-      realPoints = snap.docs.map((doc) => {
+      realPoints = snap.docs.map((doc: QueryDocumentSnapshot) => {
         const d = doc.data() as DHT11Reading;
         return {
           timestamp: d.timestamp,

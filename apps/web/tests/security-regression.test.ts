@@ -232,7 +232,7 @@ describe("W.A.T.C.H. v2.0 - Security Regression Test Suite", () => {
         },
         body: JSON.stringify({ deviceName: "Malicious Rename" }),
       });
-      const res = await devicePatchHandler(req, { params: { deviceId: "WATCH-CAM-001" } });
+      const res = await devicePatchHandler(req, { params: Promise.resolve({ deviceId: "WATCH-CAM-001" }) });
       expect(res.status).toBe(403);
     });
 
@@ -250,7 +250,7 @@ describe("W.A.T.C.H. v2.0 - Security Regression Test Suite", () => {
         },
         body: JSON.stringify({ deviceName: "North Ridge Cam" }),
       });
-      const res = await devicePatchHandler(req, { params: { deviceId: "WATCH-CAM-001" } });
+      const res = await devicePatchHandler(req, { params: Promise.resolve({ deviceId: "WATCH-CAM-001" }) });
       expect(res.status).toBe(200);
     });
 

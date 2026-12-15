@@ -11,6 +11,8 @@ interface QuickStreamCardProps {
 
 export function QuickStreamCard({ device }: QuickStreamCardProps) {
   const [isPlaying, setIsPlaying] = useState(false);
+  const [streamSrc, setStreamSrc] = useState<string | null>(null);
+  const [isFallback, setIsFallback] = useState(false);
 
   if (!device) {
     return (
@@ -30,7 +32,24 @@ export function QuickStreamCard({ device }: QuickStreamCardProps) {
     );
   }
 
-  const streamUrl = device.streamUrl || (device.ipAddress ? `http://${device.ipAddress}/stream` : null);
+  const initialStreamUrl = device.ipAddress
+    ? `/api/camera/stream?ip=${encodeURIComponent(device.ipAddress)}&port=81`
+    : device.streamUrl || null;
+
+  const handleStartPlay = () => {
+    setIsFallback(false);
+    setStreamSrc(initialStreamUrl);
+    setIsPlaying(true);
+  };
+
+  const handleStreamError = () => {
+    if (!isFallback && device.ipAddress) {
+      setIsFallback(true);
+      setStreamSrc(`/api/camera/snapshot?ip=${encodeURIComponent(device.ipAddress)}&t=${Date.now()}`);
+    } else {
+      setIsPlaying(false);
+    }
+  };
 
   return (
     <div className="rounded-xl border border-[#1b3223] bg-[#0f1d14] overflow-hidden shadow-lg flex flex-col justify-between">
@@ -38,6 +57,11 @@ export function QuickStreamCard({ device }: QuickStreamCardProps) {
         <div className="flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
           <h4 className="text-xs font-bold text-white tracking-tight">{device.deviceName}</h4>
+          {isFallback && (
+            <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-amber-950 text-amber-300 border border-amber-700/60 font-bold uppercase">
+              SNAPSHOT
+            </span>
+          )}
         </div>
         <Link
           href={`/monitoring?deviceId=${device.deviceId}`}
@@ -48,23 +72,23 @@ export function QuickStreamCard({ device }: QuickStreamCardProps) {
       </div>
 
       <div className="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
-        {isPlaying && streamUrl ? (
+        {isPlaying && streamSrc ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={streamUrl}
-            alt="Quick MJPEG Stream"
-            className="w-full h-full object-contain"
-            onError={() => setIsPlaying(false)}
+            src={streamSrc}
+            alt="Quick Camera Feed"
+            className="w-full h-full object-contain select-none"
+            onError={handleStreamError}
           />
         ) : (
           <div className="text-center p-4">
             <button
-              onClick={() => setIsPlaying(true)}
+              onClick={handleStartPlay}
               className="w-12 h-12 rounded-full bg-emerald-600/90 hover:bg-emerald-500 text-black flex items-center justify-center mx-auto mb-2 transition-transform hover:scale-105 shadow-lg shadow-emerald-700/40"
             >
               <Play className="w-5 h-5 fill-current ml-0.5" />
             </button>
-            <p className="text-[11px] text-[#769381]">Click to open quick MJPEG stream</p>
+            <p className="text-[11px] text-[#769381]">Click to open live camera preview</p>
           </div>
         )}
       </div>

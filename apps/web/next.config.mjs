@@ -2,9 +2,7 @@
 const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false, // Prevent X-Powered-By: Next.js information leakage
-  experimental: {
-    serverComponentsExternalPackages: ["firebase-admin"],
-  },
+  serverExternalPackages: ["firebase-admin"],
   images: {
     remotePatterns: [
       {
@@ -86,6 +84,7 @@ const nextConfig = {
       },
     ];
   },
+  turbopack: {},
   webpack: (config, { isServer }) => {
     if (!isServer) {
       config.resolve.fallback = {

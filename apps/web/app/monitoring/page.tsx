@@ -45,7 +45,7 @@ function MonitoringContent() {
           const data = await res.json();
           let list: DeviceInfo[] = data.devices || [];
           if (isHwOnly) {
-            list = list.filter((d) => !d.isDemo && !d.deviceId.startsWith("WATCH-CAM-00"));
+            list = list.filter((d) => !d.isDemo);
           }
 
           if (requestedDeviceId) {
@@ -91,8 +91,40 @@ function MonitoringContent() {
     return () => clearInterval(interval);
   }, [selectedDevice]);
 
+  // Fetch existing permanent snapshots and captures from backend
+  useEffect(() => {
+    if (!selectedDevice) return;
+    let active = true;
+    const fetchStoredSnapshots = async () => {
+      try {
+        const isHwOnly =
+          typeof window !== "undefined" ? localStorage.getItem("watch_hardware_only") !== "false" : true;
+        const url = `/api/events?deviceId=${encodeURIComponent(selectedDevice.deviceId)}&limit=50${isHwOnly ? "&demo=false" : ""}`;
+        const res = await fetch(url, { cache: "no-store" });
+        if (res.ok && active) {
+          const data = await res.json();
+          const list = data.events || [];
+          const urls = list
+            .filter((e: { imageUrl?: string }) => Boolean(e.imageUrl))
+            .map((e: { imageUrl?: string }) => e.imageUrl as string);
+          setSnapshots((prev) => {
+            const merged = [...prev];
+            for (const u of urls) {
+              if (!merged.includes(u)) merged.push(u);
+            }
+            return merged;
+          });
+        }
+      } catch {}
+    };
+    fetchStoredSnapshots();
+    return () => {
+      active = false;
+    };
+  }, [selectedDevice]);
+
   const handleSnapshotCaptured = (snapshotUrl: string) => {
-    setSnapshots((prev) => [snapshotUrl, ...prev]);
+    setSnapshots((prev) => [snapshotUrl, ...prev.filter((s) => s !== snapshotUrl)]);
   };
 
   const verifyLanConnection = async () => {
@@ -188,11 +220,10 @@ function MonitoringContent() {
         {/* LAN Verification Banner */}
         {lanCheckStatus.result && (
           <div
-            className={`p-3 rounded-xl border text-xs flex items-center gap-2.5 animate-in fade-in duration-200 ${
-              lanCheckStatus.result.reachable
+            className={`p-3 rounded-xl border text-xs flex items-center gap-2.5 animate-in fade-in duration-200 ${lanCheckStatus.result.reachable
                 ? "bg-emerald-950/40 border-emerald-600/50 text-emerald-300"
                 : "bg-rose-950/40 border-rose-800 text-rose-300"
-            }`}
+              }`}
           >
             {lanCheckStatus.result.reachable ? (
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -290,21 +321,41 @@ function MonitoringContent() {
                 onSnapshotCaptured={handleSnapshotCaptured}
               />
 
-              {/* Session Snapshots Carousel / Grid */}
+              {/* Permanent Snapshots & Captures Carousel */}
               {snapshots.length > 0 && (
                 <div className="p-4 rounded-xl border border-[#1b3223] bg-[#0f1d14]">
-                  <h4 className="text-xs font-bold text-white uppercase tracking-wider mb-3">
-                    Snapshots Captured During This Session ({snapshots.length})
-                  </h4>
+                  <div className="flex items-center justify-between mb-3">
+                    <h4 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
+                      <Camera className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Captured Gallery Snapshots ({snapshots.length})</span>
+                    </h4>
+                    <a
+                      href="/gallery"
+                      className="text-[11px] text-emerald-400 hover:text-emerald-300 font-mono flex items-center gap-1 transition-colors"
+                    >
+                      View Full Image Vault →
+                    </a>
+                  </div>
                   <div className="flex items-center gap-3 overflow-x-auto pb-2">
                     {snapshots.map((snap, i) => (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
+                      <a
                         key={i}
-                        src={snap}
-                        alt={`Snapshot ${i + 1}`}
-                        className="w-28 h-20 object-cover rounded-lg border border-[#1b3223] shrink-0"
-                      />
+                        href={snap}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="group relative w-28 h-20 rounded-lg overflow-hidden border border-[#1b3223] bg-black/60 shrink-0 hover:border-emerald-500/80 transition-all shadow-md"
+                        title="Click to view full-resolution capture in new tab"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={snap}
+                          alt={`Snapshot ${i + 1}`}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                        />
+                        <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-[10px] text-emerald-300 font-mono font-bold">
+                          View
+                        </div>
+                      </a>
                     ))}
                   </div>
                 </div>

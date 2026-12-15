@@ -4,7 +4,7 @@ import { AlertService } from "@/lib/alert-service";
 import { DetectedWildlife } from "@watch/shared-types";
 import { isDemoMode } from "@/lib/device-service";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limiter";
-import { MAX_IMAGE_SIZE_BYTES } from "@/lib/storage-service";
+import { MAX_IMAGE_SIZE_BYTES, validateImageMagicBytes } from "@/lib/storage-service";
 
 export const dynamic = "force-dynamic";
 
@@ -156,7 +156,24 @@ export async function POST(request: Request) {
       );
     }
 
+    const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, "");
+    const buffer = Buffer.from(cleanBase64, "base64");
+    const magicCheck = validateImageMagicBytes(buffer);
+    if (!magicCheck.valid) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: magicCheck.error || "Invalid image payload.",
+          totalDetections: 0,
+          detections: [],
+        },
+        { status: 400 }
+      );
+    }
+
     const aiUrl = process.env.AI_SERVICE_URL || "http://127.0.0.1:8000";
+    const aiServiceToken = process.env.AI_SERVICE_TOKEN?.trim();
+    const isProduction = process.env.NODE_ENV === "production";
     let modelName = "YOLO-Wildlife-Service";
 
     try {
@@ -164,11 +181,16 @@ export async function POST(request: Request) {
       const timeout = setTimeout(() => controller.abort(), 6000); // 6s timeout for neural inference
 
       const pyFormData = new FormData();
-      const buffer = Buffer.from(imageBase64, "base64");
       pyFormData.append("image", new Blob([buffer], { type: "image/jpeg" }), "frame.jpg");
+
+      const headers: Record<string, string> = {};
+      if (aiServiceToken) {
+        headers["X-Service-Token"] = aiServiceToken;
+      }
 
       const res = await fetch(`${aiUrl}/detect`, {
         method: "POST",
+        headers,
         body: pyFormData,
         signal: controller.signal,
       });
@@ -177,10 +199,13 @@ export async function POST(request: Request) {
 
       if (!res.ok) {
         const errorText = await res.text();
+        console.warn("[API /ai/detect] AI service error:", res.status, errorText.slice(0, 300));
         return NextResponse.json(
           {
             success: false,
-            error: `Python AI microservice responded with error ${res.status}: ${errorText}`,
+            error: isProduction
+              ? `Wildlife AI inference service returned status ${res.status}.`
+              : `Python AI microservice responded with error ${res.status}: ${errorText}`,
             model: "AI-Service-Error",
             totalDetections: 0,
             detections: [],
@@ -209,7 +234,9 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           success: false,
-          error: `Python AI microservice is unreachable at ${aiUrl}. Ensure the wildlife-ai service is running.`,
+          error: isProduction
+            ? "Wildlife AI inference service is currently unreachable."
+            : `Python AI microservice is unreachable at ${aiUrl}. Ensure the wildlife-ai service is running.`,
           model: "Unreachable",
           totalDetections: 0,
           detections: [],

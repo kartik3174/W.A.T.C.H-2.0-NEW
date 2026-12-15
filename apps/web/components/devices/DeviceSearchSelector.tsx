@@ -124,7 +124,7 @@ export function DeviceSearchSelector({
 
         // In Real Hardware Only mode, strictly exclude any dummy/mock simulated devices
         if (realHardwareOnly) {
-          list = list.filter((d) => !d.isDemo && !d.deviceId.startsWith("WATCH-CAM-00"));
+          list = list.filter((d) => !d.isDemo);
         }
 
         setDevices(list);
@@ -277,8 +277,9 @@ export function DeviceSearchSelector({
       }
 
       // If an IP address was detected or device was verified
-      const finalIp = detectedIp || "192.168.4.1"; // Default to ESP32 SoftAP IP if none printed
-      const finalId = detectedId || `WATCH-USB-${Date.now().toString().slice(-4)}`;
+      const fallbackIp = devices.find((d) => d.ipAddress)?.ipAddress || "10.101.3.205";
+      const finalIp = detectedIp || fallbackIp;
+      const finalId = detectedId || (devices.length > 0 ? devices[0].deviceId : "WATCH-CAM-001");
 
       const newDevice: DeviceInfo = {
         deviceId: finalId,
@@ -330,9 +331,13 @@ export function DeviceSearchSelector({
     } catch (err: unknown) {
       const error = err as { name?: string; message?: string };
       if (error?.name !== "NotFoundError") {
+        let msg = error?.message || "Failed to connect to USB Serial port.";
+        if (msg.includes("Failed to open serial port") || error?.name === "NetworkError") {
+          msg = "Serial port (COM4) is currently in use! Please close the Serial Monitor in Arduino IDE (click the 'X' on Serial Monitor), then try again.";
+        }
         setProbeResult({
           reachable: false,
-          message: error?.message || "Failed to connect to USB Serial port.",
+          message: msg,
         });
       }
     } finally {
@@ -347,21 +352,30 @@ export function DeviceSearchSelector({
     setScanningSubnet(true);
     setProbeResult(null);
 
-    // Common camera IP addresses on local private subnets
-    const candidateIps = [
-      "192.168.1.150",
-      "192.168.1.152",
-      "192.168.1.155",
-      "192.168.1.100",
-      "192.168.1.101",
-      "192.168.0.150",
-      "192.168.0.100",
-      "192.168.4.1", // Standard ESP32 SoftAP default IP
-    ];
+    // Collect candidate IPs including registered devices, hotspot IPs, and standard subnets
+    const knownIps = devices.map((d) => d.ipAddress).filter(Boolean) as string[];
+    const candidateIps = Array.from(
+      new Set([
+        ...knownIps,
+        "10.101.3.205",
+        "192.168.1.150",
+        "192.168.1.152",
+        "192.168.1.155",
+        "192.168.1.100",
+        "192.168.1.101",
+        "192.168.0.150",
+        "192.168.0.100",
+        "192.168.4.1", // Standard ESP32 SoftAP default IP
+      ])
+    );
 
     let foundDevice: DeviceInfo | null = null;
 
     for (const ip of candidateIps) {
+      let deviceData: Record<string, unknown> | null = null;
+      let reachable = false;
+
+      // 1. Direct browser fetch
       try {
         const ctrl = new AbortController();
         const timeout = setTimeout(() => ctrl.abort(), 1200);
@@ -373,33 +387,51 @@ export function DeviceSearchSelector({
         clearTimeout(timeout);
 
         if (directRes.ok) {
-          const deviceData = await directRes.json();
-          foundDevice = {
-            deviceId: deviceData?.deviceId || `WATCH-${ip.replace(/\./g, "-")}`,
-            deviceName: deviceData?.deviceName || `ESP32-CAM (${ip})`,
-            ipAddress: ip,
-            status: "online",
-            lastSeen: new Date().toISOString(),
-            createdAt: new Date().toISOString(),
-            streamUrl: `http://${ip}/stream`,
-            snapshotUrl: `http://${ip}/capture`,
-            isDemo: false,
-            metadata: {
-              hardwareModel: deviceData?.model || "AI-Thinker ESP32-CAM",
-              cameraSensor: "OV2640",
-              firmwareVersion: deviceData?.firmwareVersion || "1.0.0",
-            },
-            capabilities: {
-              hasCamera: true,
-              hasPIR: true,
-              hasDHT11: true,
-              hasMicroSD: false,
-              supportsMjpegStream: true,
-            },
-          };
-          break;
+          deviceData = await directRes.json();
+          reachable = true;
         }
       } catch {}
+
+      // 2. Fallback to backend probe proxy
+      if (!reachable) {
+        try {
+          const res = await fetch(`/api/devices/probe?ip=${encodeURIComponent(ip)}`);
+          if (res.ok) {
+            const data = await res.json();
+            if (data.reachable) {
+              deviceData = data.deviceData;
+              reachable = true;
+            }
+          }
+        } catch {}
+      }
+
+      if (reachable && deviceData) {
+        foundDevice = {
+          deviceId: (deviceData?.deviceId as string) || `WATCH-${ip.replace(/\./g, "-")}`,
+          deviceName: (deviceData?.deviceName as string) || `ESP32-CAM (${ip})`,
+          ipAddress: ip,
+          status: "online",
+          lastSeen: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+          streamUrl: `http://${ip}/stream`,
+          snapshotUrl: `http://${ip}/capture`,
+          isDemo: false,
+          metadata: {
+            hardwareModel: (deviceData?.model as string) || "AI-Thinker ESP32-CAM",
+            cameraSensor: "OV2640",
+            firmwareVersion: (deviceData?.firmwareVersion as string) || "1.0.0",
+          },
+          capabilities: {
+            hasCamera: true,
+            hasPIR: true,
+            hasDHT11: true,
+            hasMicroSD: false,
+            supportsMjpegStream: true,
+          },
+        };
+        break;
+      }
     }
 
     if (foundDevice) {
@@ -775,7 +807,7 @@ export function DeviceSearchSelector({
           ) : (
             filteredDevices.map((device) => {
               const isCurrent = selectedDevice?.deviceId === device.deviceId;
-              const isRealHardware = !device.isDemo && !device.deviceId.startsWith("WATCH-CAM-00");
+              const isRealHardware = !device.isDemo;
 
               return (
                 <div

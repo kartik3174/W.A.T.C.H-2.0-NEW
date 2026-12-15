@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(
   request: Request,
-  { params }: { params: { deviceId: string } }
+  { params }: { params: Promise<{ deviceId: string }> }
 ) {
   try {
     const auth = requireRole(request, ["administrator", "operator", "viewer"]);
@@ -15,9 +15,10 @@ export async function GET(
       return NextResponse.json({ error: auth.status === 401 ? "Unauthorized" : "Forbidden", message: auth.error }, { status: auth.status });
     }
 
+    const resolvedParams = await params;
     let safeDeviceId: string;
     try {
-      safeDeviceId = sanitizeIdentifier(params.deviceId);
+      safeDeviceId = sanitizeIdentifier(resolvedParams.deviceId);
     } catch {
       return NextResponse.json({ error: "Invalid deviceId format" }, { status: 400 });
     }
@@ -36,7 +37,7 @@ export async function GET(
 
 export async function PATCH(
   request: Request,
-  { params }: { params: { deviceId: string } }
+  { params }: { params: Promise<{ deviceId: string }> }
 ) {
   try {
     // Only administrators and operators can update device configuration
@@ -45,9 +46,10 @@ export async function PATCH(
       return NextResponse.json({ error: auth.status === 401 ? "Unauthorized" : "Forbidden", message: auth.error }, { status: auth.status });
     }
 
+    const resolvedParams = await params;
     let safeDeviceId: string;
     try {
-      safeDeviceId = sanitizeIdentifier(params.deviceId);
+      safeDeviceId = sanitizeIdentifier(resolvedParams.deviceId);
     } catch {
       return NextResponse.json({ error: "Invalid deviceId format" }, { status: 400 });
     }

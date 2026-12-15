@@ -8,7 +8,6 @@ import {
   Camera,
   Maximize2,
   AlertCircle,
-  Clock,
   Volume2,
   VolumeX,
   Scan,
@@ -24,7 +23,6 @@ import {
   X,
 } from "lucide-react";
 import { DeviceInfo, DetectedWildlife } from "@watch/shared-types";
-import { formatTimestamp } from "@/lib/utils";
 
 interface LiveStreamViewerProps {
   device: DeviceInfo;
@@ -68,7 +66,7 @@ class BuzzerAlarmAudio {
       }
     }
     if (this.ctx && this.ctx.state === "suspended") {
-      this.ctx.resume().catch(() => {});
+      this.ctx.resume().catch(() => { });
     }
     return this.ctx;
   }
@@ -155,10 +153,48 @@ export function LiveStreamViewer({
   const lastAnnounceRef = useRef<string>("");
   const detectionTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
-  const baseStreamUrl =
+  // Stream connection transport mode
+  // "direct": Port 81 direct TCP stream (lowest latency)
+  // "proxy": Next.js backend proxy to Port 81 (bypasses browser CORS & direct LAN port blocks)
+  // "snapshot": Port 80 single-frame capture proxy (works even if Port 81 stream server is uncompiled)
+  type StreamTransportMode = "direct" | "proxy" | "snapshot";
+  const [streamMode, setStreamMode] = useState<StreamTransportMode>("proxy");
+
+  const configuredStreamUrl =
     streamUrlOverride ||
     device.streamUrl ||
-    (device.ipAddress ? `http://${device.ipAddress}/stream` : null);
+    (device.ipAddress ? `http://${device.ipAddress}:81/stream` : null);
+
+  const baseStreamUrl = (() => {
+    if (!configuredStreamUrl) return null;
+
+    try {
+      const url = new URL(configuredStreamUrl);
+      url.port = "81";
+      url.pathname = "/stream";
+      url.search = "";
+      url.hash = "";
+      return url.toString();
+    } catch {
+      // A relative or otherwise custom URL cannot be safely rewritten.
+      return configuredStreamUrl;
+    }
+  })();
+
+  const proxyStreamUrl = device.ipAddress
+    ? `/api/camera/stream?ip=${encodeURIComponent(device.ipAddress)}&port=81`
+    : null;
+
+  const snapshotProxyUrl = device.ipAddress
+    ? `/api/camera/snapshot?ip=${encodeURIComponent(device.ipAddress)}`
+    : null;
+
+  const activeStreamUrl =
+    streamMode === "snapshot" && snapshotProxyUrl
+      ? snapshotProxyUrl
+      : streamMode === "proxy" && proxyStreamUrl
+        ? proxyStreamUrl
+        : baseStreamUrl;
 
   // Start hardware & web audio buzzer alarm
   const activateBuzzer = useCallback(() => {
@@ -168,7 +204,7 @@ export function LiveStreamViewer({
 
     // Optionally ping ESP32-CAM local hardware buzzer endpoint if reachable
     if (device.ipAddress) {
-      fetch(`http://${device.ipAddress}/buzzer/on`, { mode: "no-cors" }).catch(() => {});
+      fetch(`http://${device.ipAddress}/buzzer/on`, { mode: "no-cors" }).catch(() => { });
     }
   }, [buzzerEnabled, device.ipAddress]);
 
@@ -179,16 +215,29 @@ export function LiveStreamViewer({
 
     // Optionally ping ESP32-CAM local hardware buzzer endpoint to stop
     if (device.ipAddress) {
-      fetch(`http://${device.ipAddress}/buzzer/off`, { mode: "no-cors" }).catch(() => {});
+      fetch(`http://${device.ipAddress}/buzzer/off`, { mode: "no-cors" }).catch(() => { });
     }
   }, [device.ipAddress]);
 
-  // Clean up buzzer on unmount
+  // Clean up audio and pending timers when the viewer unmounts.
   useEffect(() => {
     return () => {
       buzzerSynth.stop();
+      if (detectionTimeoutRef.current) {
+        clearTimeout(detectionTimeoutRef.current);
+      }
     };
   }, []);
+
+  // Revoke temporary blob URLs when evidence changes or the viewer unmounts.
+  useEffect(() => {
+    const imageUrl = capturedIntruder?.imageUrl;
+    return () => {
+      if (imageUrl?.startsWith("blob:")) {
+        URL.revokeObjectURL(imageUrl);
+      }
+    };
+  }, [capturedIntruder?.imageUrl]);
 
   // Web Speech Synthesis Audio Alert
   const speakAnnouncement = useCallback(
@@ -479,18 +528,37 @@ export function LiveStreamViewer({
 
   const handleDisconnect = () => {
     setStreamState("disconnected");
+    setErrorMessage(null);
     setActiveDetections([]);
     drawDetections([]);
+    if (detectionTimeoutRef.current) {
+      clearTimeout(detectionTimeoutRef.current);
+      detectionTimeoutRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
     deactivateBuzzer();
   };
 
   const handleReconnect = () => {
     setStreamState("reconnecting");
+    setErrorMessage(null);
+    setActiveDetections([]);
+    drawDetections([]);
+    if (detectionTimeoutRef.current) {
+      clearTimeout(detectionTimeoutRef.current);
+      detectionTimeoutRef.current = null;
+    }
+    // If stuck in snapshot mode from previous manual selection, reset to proxy mode for fresh live stream
+    if (streamMode === "snapshot") {
+      setStreamMode("proxy");
+    }
     setStreamKey(Date.now());
     deactivateBuzzer();
     setTimeout(() => {
       setStreamState("connecting");
-    }, 500);
+    }, 300);
   };
 
   const handleStreamLoaded = () => {
@@ -502,30 +570,94 @@ export function LiveStreamViewer({
     }
   };
 
-  const handleStreamError = () => {
+  const handleStreamError = useCallback(() => {
+    if (streamMode === "direct" && proxyStreamUrl) {
+      console.warn("[LiveStreamViewer] Direct stream connection failed. Trying backend stream proxy...");
+      setStreamMode("proxy");
+      setStreamState("connecting");
+      setStreamKey(Date.now());
+      return;
+    }
     setStreamState("error");
     deactivateBuzzer();
     setErrorMessage(
-      `Unable to reach camera stream at ${baseStreamUrl}. Verify ESP32-CAM is powered, connected to Wi-Fi, and your computer is on the same subnet.`
+      `Unable to reach camera stream at ${activeStreamUrl}. Verify ESP32-CAM is powered, connected to Wi-Fi, and your computer is on the same subnet.`
     );
-  };
+  }, [streamMode, proxyStreamUrl, deactivateBuzzer, activeStreamUrl]);
+
+  // Watchdog timer: Break out of infinite "connecting" state if stream fails to respond
+  useEffect(() => {
+    if (streamState !== "connecting" && streamState !== "reconnecting") return;
+
+    const timeoutMs = streamMode === "snapshot" ? 18000 : 8000;
+    const timer = setTimeout(() => {
+      console.warn(`[LiveStreamViewer] Stream connection timed out after ${timeoutMs}ms.`);
+      handleStreamError();
+    }, timeoutMs);
+
+    return () => clearTimeout(timer);
+  }, [streamState, streamKey, streamMode, handleStreamError]);
 
   const handleManualCaptureSnapshot = async () => {
     setSnapshotLoading(true);
     try {
-      if (device.ipAddress) {
-        const res = await fetch(`http://${device.ipAddress}/capture`, { mode: "cors" });
-        if (res.ok) {
-          const blob = await res.blob();
-          const objectUrl = URL.createObjectURL(blob);
-          onSnapshotCaptured?.(objectUrl);
-          alert("Snapshot successfully captured from ESP32-CAM!");
-          return;
+      // Attempt 1: Grab frame directly from active stream canvas if streaming (instant, zero mutex contention with Port 81)
+      if (imgRef.current && imgRef.current.complete && (imgRef.current.naturalWidth || 0) > 0) {
+        try {
+          const c = document.createElement("canvas");
+          c.width = imgRef.current.naturalWidth || 640;
+          c.height = imgRef.current.naturalHeight || 480;
+          const ctx = c.getContext("2d");
+          if (ctx) {
+            ctx.drawImage(imgRef.current, 0, 0);
+            const dataUrl = c.toDataURL("image/jpeg", 0.9);
+            const base64Data = dataUrl.split(",")[1];
+            if (base64Data) {
+              const saveRes = await fetch("/api/camera/snapshot", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  deviceId: device.deviceId,
+                  imageBase64: base64Data,
+                }),
+              });
+              if (saveRes.ok) {
+                const savedData = await saveRes.json();
+                const permUrl = savedData.imageUrl || savedData.event?.imageUrl;
+                if (permUrl) {
+                  onSnapshotCaptured?.(permUrl);
+                  setLatestAnnouncement("✅ Snapshot saved permanently to Image Gallery");
+                  return;
+                }
+              }
+            }
+          }
+        } catch {
+          // Cross-origin canvas or inactive image; fall back to Port 80 proxy capture
         }
       }
-      alert(`Snapshot captured locally for ${device.deviceName}.`);
-    } catch {
-      alert(`Snapshot captured for ${device.deviceName}.`);
+
+      // Attempt 2: Fetch fresh frame from camera Port 80 and persist to backend
+      if (device.ipAddress) {
+        const res = await fetch(
+          `/api/camera/snapshot?ip=${encodeURIComponent(device.ipAddress)}&deviceId=${encodeURIComponent(device.deviceId)}&save=true`,
+          { headers: { Accept: "application/json" } }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          const permUrl = data.imageUrl || data.event?.imageUrl;
+          if (permUrl) {
+            onSnapshotCaptured?.(permUrl);
+            setLatestAnnouncement("✅ Snapshot saved permanently to Image Gallery");
+            return;
+          }
+        }
+      }
+
+      setLatestAnnouncement("⚠️ Could not capture snapshot — verify camera connection");
+    } catch (err) {
+      console.error("[Snapshot] Capture error:", err);
+      setLatestAnnouncement("⚠️ Snapshot capture failed");
     } finally {
       setSnapshotLoading(false);
     }
@@ -534,42 +666,40 @@ export function LiveStreamViewer({
   const toggleFullscreen = () => {
     if (!streamContainerRef.current) return;
     if (!document.fullscreenElement) {
-      streamContainerRef.current.requestFullscreen().catch(() => {});
+      streamContainerRef.current.requestFullscreen().catch(() => { });
     } else {
-      document.exitFullscreen().catch(() => {});
+      document.exitFullscreen().catch(() => { });
     }
   };
 
   return (
     <div
       ref={streamContainerRef}
-      className={`rounded-xl border overflow-hidden flex flex-col shadow-2xl relative transition-all ${
-        isBuzzerSounding
-          ? "border-rose-500 shadow-rose-950/80 ring-2 ring-rose-500/50"
-          : "border-[#1b3223] bg-[#0c1710]"
-      }`}
+      className={`rounded-xl border overflow-hidden flex flex-col shadow-2xl relative transition-all ${isBuzzerSounding
+        ? "border-rose-500 shadow-rose-950/80 ring-2 ring-rose-500/50"
+        : "border-[#1b3223] bg-[#0c1710]"
+        }`}
     >
       {/* Top Stream Header Bar */}
       <div className="p-3.5 bg-[#0f1d14] border-b border-[#1b3223] flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <div
-            className={`w-2.5 h-2.5 rounded-full ${
-              isBuzzerSounding
-                ? "bg-rose-500 animate-ping"
-                : streamState === "streaming"
+            className={`w-2.5 h-2.5 rounded-full ${isBuzzerSounding
+              ? "bg-rose-500 animate-ping"
+              : streamState === "streaming"
                 ? "bg-emerald-400 animate-pulse"
                 : streamState === "connecting" || streamState === "reconnecting"
-                ? "bg-amber-400 animate-ping"
-                : streamState === "error"
-                ? "bg-rose-500"
-                : "bg-zinc-600"
-            }`}
+                  ? "bg-amber-400 animate-ping"
+                  : streamState === "error"
+                    ? "bg-rose-500"
+                    : "bg-zinc-600"
+              }`}
           />
           <div>
             <div className="text-xs font-bold text-white flex items-center gap-2">
               <span>{device.deviceName}</span>
               <span className="text-[10px] px-1.5 py-0.2 rounded bg-[#172a1e] text-emerald-400 font-mono border border-emerald-800">
-                {device.metadata.cameraSensor || "OV2640"}
+                {device.metadata.cameraSensor || "OV3660"}
               </span>
               {aiEnabled && (
                 <span className="text-[9px] px-1.5 py-0.2 rounded bg-purple-950 text-purple-300 font-bold border border-purple-800/80 flex items-center gap-1">
@@ -600,19 +730,18 @@ export function LiveStreamViewer({
               }
               setBuzzerEnabled(!buzzerEnabled);
             }}
-            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition-colors ${
-              isBuzzerSounding
-                ? "bg-rose-600 hover:bg-rose-500 text-white border-rose-400 shadow-md animate-bounce"
-                : buzzerEnabled
+            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition-colors ${isBuzzerSounding
+              ? "bg-rose-600 hover:bg-rose-500 text-white border-rose-400 shadow-md animate-bounce"
+              : buzzerEnabled
                 ? "bg-emerald-950/80 text-emerald-300 border-emerald-700 hover:bg-emerald-900"
                 : "bg-zinc-900 text-zinc-500 border-zinc-800 hover:text-zinc-300"
-            }`}
+              }`}
             title={
               isBuzzerSounding
                 ? "Click to SILENCE BUZZER NOW"
                 : buzzerEnabled
-                ? "Buzzer Alarm is Armed"
-                : "Buzzer Alarm is Muted"
+                  ? "Buzzer Alarm is Armed"
+                  : "Buzzer Alarm is Muted"
             }
           >
             {isBuzzerSounding ? (
@@ -636,26 +765,56 @@ export function LiveStreamViewer({
           {/* Voice Speech Toggle */}
           <button
             onClick={() => setAudioAnnounce(!audioAnnounce)}
-            className={`px-2 py-1 rounded-lg border text-[11px] font-medium flex items-center gap-1 transition-colors ${
-              audioAnnounce
-                ? "bg-emerald-950/80 text-emerald-300 border-emerald-700 hover:bg-emerald-900"
-                : "bg-zinc-900 text-zinc-500 border-zinc-800 hover:text-zinc-300"
-            }`}
+            className={`px-2 py-1 rounded-lg border text-[11px] font-medium flex items-center gap-1 transition-colors ${audioAnnounce
+              ? "bg-emerald-950/80 text-emerald-300 border-emerald-700 hover:bg-emerald-900"
+              : "bg-zinc-900 text-zinc-500 border-zinc-800 hover:text-zinc-300"
+              }`}
             title={audioAnnounce ? "Voice Announcement Active" : "Voice Announcement Muted"}
           >
             {audioAnnounce ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
           </button>
 
+          {proxyStreamUrl && (
+            <button
+              onClick={() => {
+                const nextMode: StreamTransportMode =
+                  streamMode === "direct"
+                    ? "proxy"
+                    : streamMode === "proxy"
+                      ? "snapshot"
+                      : "direct";
+                setStreamMode(nextMode);
+                setStreamKey(Date.now());
+                if (streamState === "streaming" || streamState === "error") {
+                  setStreamState("connecting");
+                }
+              }}
+              className={`text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded border transition-colors ${
+                streamMode === "snapshot"
+                  ? "bg-amber-950/80 text-amber-300 border-amber-700 hover:bg-amber-900"
+                  : streamMode === "proxy"
+                    ? "bg-purple-950/80 text-purple-300 border-purple-700 hover:bg-purple-900"
+                    : "bg-emerald-950/80 text-emerald-300 border-emerald-700 hover:bg-emerald-900"
+              }`}
+              title="Click to cycle modes: Direct (Port 81) -> Proxy (Port 81) -> Snapshot (Port 80)"
+            >
+              {streamMode === "snapshot"
+                ? "Mode: Snapshot"
+                : streamMode === "proxy"
+                  ? "Mode: Proxy"
+                  : "Mode: Direct"}
+            </button>
+          )}
+
           <span
-            className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
-              streamState === "streaming"
-                ? "bg-emerald-950/80 text-emerald-300 border-emerald-700"
-                : streamState === "connecting" || streamState === "reconnecting"
+            className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${streamState === "streaming"
+              ? "bg-emerald-950/80 text-emerald-300 border-emerald-700"
+              : streamState === "connecting" || streamState === "reconnecting"
                 ? "bg-amber-950/80 text-amber-300 border-amber-700"
                 : streamState === "error"
-                ? "bg-rose-950/80 text-rose-300 border-rose-700"
-                : "bg-zinc-900 text-zinc-400 border-zinc-800"
-            }`}
+                  ? "bg-rose-950/80 text-rose-300 border-rose-700"
+                  : "bg-zinc-900 text-zinc-400 border-zinc-800"
+              }`}
           >
             {streamState}
           </span>
@@ -666,14 +825,13 @@ export function LiveStreamViewer({
       <div className="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
         {/* Streaming Video Image */}
         {(streamState === "streaming" || streamState === "connecting" || streamState === "reconnecting") &&
-          baseStreamUrl && (
+          activeStreamUrl && (
             // eslint-disable-next-line @next/next/no-img-element
             <img
               ref={imgRef}
               key={streamKey}
-              src={`${baseStreamUrl}?t=${streamKey}`}
+              src={`${activeStreamUrl}${activeStreamUrl.includes("?") ? "&" : "?"}t=${streamKey}`}
               alt="Live ESP32-CAM MJPEG Stream"
-              crossOrigin="anonymous"
               className="w-full h-full object-contain select-none"
               onLoad={handleStreamLoaded}
               onError={handleStreamError}
@@ -737,7 +895,7 @@ export function LiveStreamViewer({
           <div className="absolute inset-0 bg-black/75 flex flex-col items-center justify-center gap-3 z-10">
             <RefreshCw className="w-8 h-8 text-emerald-400 animate-spin" />
             <p className="text-xs font-medium text-emerald-200">
-              Establishing MJPEG stream connection to {baseStreamUrl}...
+              Connecting to W.A.T.C.H camera...
             </p>
           </div>
         )}
@@ -750,7 +908,7 @@ export function LiveStreamViewer({
             </div>
             <h4 className="text-sm font-semibold text-white mb-1">Camera Stream Inactive</h4>
             <p className="text-xs text-[#769381] mb-4">
-              Click &apos;Connect&apos; below to open the live MJPEG camera stream from this ESP32-CAM.
+              Select Connect to display the live OV3660 camera feed directly in this dashboard.
             </p>
             <button
               onClick={handleConnect}
@@ -772,7 +930,7 @@ export function LiveStreamViewer({
             <p className="text-[11px] text-rose-300/90 mb-4 leading-relaxed font-mono">
               {errorMessage}
             </p>
-            <div className="flex items-center justify-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 onClick={handleReconnect}
                 className="px-3 py-1.5 rounded-lg bg-rose-900/40 hover:bg-rose-900/60 border border-rose-700 text-rose-200 text-xs font-semibold flex items-center gap-1.5 transition-colors"
@@ -780,6 +938,41 @@ export function LiveStreamViewer({
                 <RefreshCw className="w-3.5 h-3.5" />
                 Retry Connection
               </button>
+              {snapshotProxyUrl && (
+                <button
+                  onClick={() => {
+                    setStreamMode("snapshot");
+                    setStreamState("connecting");
+                    setStreamKey(Date.now());
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-900/60 hover:bg-emerald-900/90 border border-emerald-500 text-emerald-200 text-xs font-semibold flex items-center gap-1.5 transition-colors shadow"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  Capture Snapshot (Port 80)
+                </button>
+              )}
+              {proxyStreamUrl && (
+                <button
+                  onClick={() => {
+                    setStreamMode(streamMode === "proxy" ? "direct" : "proxy");
+                    setStreamState("connecting");
+                    setStreamKey(Date.now());
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#14261b] hover:bg-[#1a3324] border border-[#1b3223] text-emerald-200 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                >
+                  {streamMode === "proxy" ? "Try Direct Stream" : "Try Server Proxy"}
+                </button>
+              )}
+              {baseStreamUrl && (
+                <a
+                  href={baseStreamUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3 py-1.5 rounded-lg bg-[#14261b] hover:bg-[#1a3324] border border-[#1b3223] text-xs text-emerald-300"
+                >
+                  Open in New Tab
+                </a>
+              )}
               <button
                 onClick={handleDisconnect}
                 className="px-3 py-1.5 rounded-lg bg-[#14261b] hover:bg-[#1a3324] border border-[#1b3223] text-xs text-[#9cb5a6]"
@@ -804,10 +997,11 @@ export function LiveStreamViewer({
               </div>
             )}
             <div className="px-2 py-0.5 rounded bg-black/60 backdrop-blur-sm border border-white/10 text-[10px] font-mono text-white/80">
-              OV2640 MJPEG
+              OV3660 • {streamMode.toUpperCase()}
             </div>
           </div>
         )}
+
       </div>
 
       {/* Control Toolbar */}
@@ -833,11 +1027,10 @@ export function LiveStreamViewer({
 
           <button
             onClick={() => setAiEnabled(!aiEnabled)}
-            className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-              aiEnabled
-                ? "bg-purple-950/80 hover:bg-purple-900 text-purple-300 border-purple-700"
-                : "bg-[#111f16] hover:bg-[#182d20] border-[#1b3223] text-zinc-400"
-            }`}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors ${aiEnabled
+              ? "bg-purple-950/80 hover:bg-purple-900 text-purple-300 border-purple-700"
+              : "bg-[#111f16] hover:bg-[#182d20] border-[#1b3223] text-zinc-400"
+              }`}
             title="Toggle AI Human & Wildlife Detection"
           >
             <Scan className="w-3.5 h-3.5" />
@@ -1021,16 +1214,14 @@ export function LiveStreamViewer({
               return (
                 <div
                   key={idx}
-                  className={`p-2 rounded-lg border shrink-0 flex items-center gap-2.5 ${
-                    isHuman
-                      ? "bg-purple-950/40 border-purple-800/60 text-purple-200"
-                      : "bg-[#0f1d14] border-emerald-800/60 text-emerald-200"
-                  }`}
+                  className={`p-2 rounded-lg border shrink-0 flex items-center gap-2.5 ${isHuman
+                    ? "bg-purple-950/40 border-purple-800/60 text-purple-200"
+                    : "bg-[#0f1d14] border-emerald-800/60 text-emerald-200"
+                    }`}
                 >
                   <span
-                    className={`p-1.5 rounded-md ${
-                      isHuman ? "bg-purple-900 text-purple-300" : "bg-emerald-950 text-emerald-400"
-                    }`}
+                    className={`p-1.5 rounded-md ${isHuman ? "bg-purple-900 text-purple-300" : "bg-emerald-950 text-emerald-400"
+                      }`}
                   >
                     {isHuman ? <User className="w-3.5 h-3.5" /> : <PawPrint className="w-3.5 h-3.5" />}
                   </span>

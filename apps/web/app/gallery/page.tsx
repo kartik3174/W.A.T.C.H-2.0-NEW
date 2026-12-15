@@ -3,10 +3,11 @@ import { DeviceService } from "@/lib/device-service";
 import { ImageGalleryGrid } from "@/components/gallery/ImageGalleryGrid";
 import { Images } from "lucide-react";
 
+export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export default async function GalleryPage() {
-  const events = await EventService.getEvents({ limit: 100 });
+  const events = await EventService.getEvents({ limit: 200 });
   const devices = await DeviceService.getAllDevices();
 
   const deviceOptions = devices.map((d) => ({

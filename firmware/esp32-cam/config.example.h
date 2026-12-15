@@ -19,6 +19,14 @@
 #define WIFI_PASSWORD         "YOUR_WIFI_PASSWORD"
 #define WIFI_CONNECT_TIMEOUT  20000 // ms
 
+// --- Communication Transport Mode ---
+// 0 = WIFI_MODE, 1 = USB_SERIAL_MODE, 2 = HYBRID_MODE (USB preferred, Wi-Fi fallback)
+#define COMM_MODE_WIFI        0
+#define COMM_MODE_USB_SERIAL  1
+#define COMM_MODE_HYBRID      2
+#define COMM_MODE             COMM_MODE_HYBRID
+#define SERIAL_BAUD_RATE      115200
+
 // --- Static IP Configuration (Optional - set to false for DHCP) ---
 #define USE_STATIC_IP         false
 #define STATIC_IP             192, 168, 1, 150

@@ -5,7 +5,6 @@ export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
   try {
-    const clientIp = request.headers.get("x-forwarded-for") || "local-client";
     const body = await request.json();
     const { email, password } = body;
 
@@ -16,7 +15,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const rateLimitKey = `${clientIp}:${email.toLowerCase().trim()}`;
+    const rateLimitKey = `email:${email.toLowerCase().trim()}`;
     const rateCheck = checkLoginRateLimit(rateLimitKey);
 
     if (!rateCheck.allowed) {

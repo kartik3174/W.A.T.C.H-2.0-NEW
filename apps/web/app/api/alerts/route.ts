@@ -12,7 +12,8 @@ export async function GET(request: Request) {
     }
 
     const { searchParams } = new URL(request.url);
-    const limit = searchParams.get("limit") ? Math.min(parseInt(searchParams.get("limit")!, 10), 100) : 50;
+    const parsedLimit = parseInt(searchParams.get("limit") || "50", 10);
+    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 200) : 50;
     const alerts = await AlertService.getAlerts(limit);
     return NextResponse.json({ alerts, unreadCount: alerts.filter((a) => !a.read).length });
   } catch (error) {

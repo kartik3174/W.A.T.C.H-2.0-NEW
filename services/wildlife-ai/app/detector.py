@@ -8,6 +8,8 @@ from PIL import Image
 from .config import settings
 from .schemas import DetectionItem, BoundingBox
 
+Image.MAX_IMAGE_PIXELS = 4096 * 4096  # ~16.7 MP ceiling against decompression bombs
+
 logger = logging.getLogger("wildlife-detector")
 logging.basicConfig(level=logging.INFO)
 

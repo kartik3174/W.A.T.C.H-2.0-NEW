@@ -1,5 +1,6 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
+import hmac
 import logging
 import io
 
@@ -18,6 +19,20 @@ logger = logging.getLogger("wildlife-ai-api")
 logging.basicConfig(level=logging.INFO)
 
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024 # 10 MB
+READ_CHUNK_SIZE = 64 * 1024 # 64 KB
+
+def verify_service_token(
+    x_service_token: str | None = Header(default=None, alias="X-Service-Token")
+):
+    if not settings.service_token:
+        return
+    if not x_service_token or not hmac.compare_digest(
+        x_service_token.strip(), settings.service_token
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing X-Service-Token header.",
+        )
 
 app = FastAPI(
     title="W.A.T.C.H Wildlife AI Inference API",
@@ -45,7 +60,7 @@ def health_check():
         filter_classes=settings.filter_classes
     )
 
-@app.get("/models", response_model=ModelInfoResponse)
+@app.get("/models", response_model=ModelInfoResponse, dependencies=[Depends(verify_service_token)])
 def get_model_info():
     all_classes = sorted(list(WILDLIFE_CLASSES | DOMESTIC_CLASSES | HUMAN_CLASSES | VEHICLE_CLASSES))
     return ModelInfoResponse(
@@ -56,7 +71,7 @@ def get_model_info():
         supported_classes=all_classes
     )
 
-@app.post("/detect", response_model=DetectionResponse)
+@app.post("/detect", response_model=DetectionResponse, dependencies=[Depends(verify_service_token)])
 async def detect_wildlife(
     image: UploadFile = File(...)
 ):
@@ -76,21 +91,31 @@ async def detect_wildlife(
         )
 
     try:
-        image_bytes = await image.read()
-        if len(image_bytes) == 0:
+        # Read upload in bounded chunks to prevent OOM before size check
+        chunks: list[bytes] = []
+        total_bytes = 0
+        while True:
+            chunk = await image.read(READ_CHUNK_SIZE)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > MAX_UPLOAD_SIZE:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Image size exceeds maximum limit of {MAX_UPLOAD_SIZE / (1024 * 1024)}MB."
+                )
+            chunks.append(chunk)
+
+        if total_bytes == 0:
             raise HTTPException(status_code=400, detail="Uploaded image is empty (0 bytes).")
-        
-        if len(image_bytes) > MAX_UPLOAD_SIZE:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Image size exceeds maximum limit of {MAX_UPLOAD_SIZE / (1024 * 1024)}MB."
-            )
+
+        image_bytes = b"".join(chunks)
 
         # 3. Magic bytes inspection
-        if len(image_bytes) < 4:
-            raise HTTPException(status_code=400, detail="Corrupt image payload.")
+        if len(image_bytes) < 12:
+            raise HTTPException(status_code=400, detail="Corrupt or truncated image payload.")
 
-        # Check JPEG (FF D8 FF), PNG (89 50 4E 47), WebP (RIFF)
+        # Check JPEG (FF D8 FF), PNG (89 50 4E 47), WebP (RIFF....WEBP)
         is_valid_header = (
             (image_bytes[:3] == b"\xff\xd8\xff") or
             (image_bytes[:4] == b"\x89PNG") or

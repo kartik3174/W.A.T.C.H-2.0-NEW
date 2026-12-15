@@ -2,8 +2,9 @@ import os
 from pydantic import BaseModel
 
 class Settings(BaseModel):
-    host: str = os.getenv("HOST", "0.0.0.0")
+    host: str = os.getenv("HOST", "127.0.0.1")
     port: int = int(os.getenv("PORT", "8000"))
+    service_token: str = os.getenv("AI_SERVICE_TOKEN", "").strip()
     confidence_threshold: float = float(os.getenv("CONFIDENCE_THRESHOLD", "0.45"))
     iou_threshold: float = float(os.getenv("IOU_THRESHOLD", "0.50"))
     model_path: str = os.getenv("MODEL_PATH", "")

@@ -3,9 +3,21 @@ import { z } from "zod";
 import { DeviceService } from "@/lib/device-service";
 import { SensorService } from "@/lib/sensor-service";
 import { enforceDeviceAuth } from "@/lib/device-auth";
+import { sanitizeIdentifier } from "@/lib/storage-service";
 
 const heartbeatSchema = z.object({
-  deviceId: z.string().min(1, "deviceId is required"),
+  deviceId: z
+    .string()
+    .trim()
+    .min(1, "deviceId is required")
+    .refine((val) => {
+      try {
+        sanitizeIdentifier(val);
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Invalid deviceId format"),
   uptimeSeconds: z.number().nonnegative(),
   rssi: z.number().optional(),
   freeHeap: z.number().optional(),
@@ -37,14 +49,20 @@ export async function POST(request: Request) {
       status: parsed.data.status,
     });
 
-    // If heartbeat also included sensor telemetry, ingest it
+    // If heartbeat also included sensor telemetry, ingest without duplicating sensor history points
     if (parsed.data.temperature !== undefined && parsed.data.temperature !== null) {
-      await SensorService.ingestReading({
-        deviceId: parsed.data.deviceId,
-        temperature: parsed.data.temperature,
-        humidity: parsed.data.humidity ?? undefined,
-        isValid: true,
-      });
+      const latest = await SensorService.getLatestReading(parsed.data.deviceId, { demoOverride: false });
+      const now = Date.now();
+      const lastIngestTime = latest?.timestamp ? new Date(latest.timestamp).getTime() : 0;
+      // Ingest from heartbeat only if dedicated telemetry hasn't ingested in the last 15 seconds
+      if (now - lastIngestTime > 15000) {
+        await SensorService.ingestReading({
+          deviceId: parsed.data.deviceId,
+          temperature: parsed.data.temperature,
+          humidity: parsed.data.humidity ?? undefined,
+          isValid: true,
+        });
+      }
     }
 
     return NextResponse.json({

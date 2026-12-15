@@ -4,6 +4,7 @@ import { TemperatureChart } from "@/components/charts/TemperatureChart";
 import { HumidityChart } from "@/components/charts/HumidityChart";
 import { Thermometer, Droplets, Clock, ShieldCheck, AlertTriangle } from "lucide-react";
 import Link from "next/link";
+import { formatTimeOnly, formatShortTime } from "@/lib/utils";
 
 export const revalidate = 0;
 
@@ -12,12 +13,12 @@ export default async function EnvironmentPage() {
   const history = await SensorService.getHistory(24);
 
   const tempChartData = history.map((s) => ({
-    time: new Date(s.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    time: formatShortTime(s.timestamp),
     temperature: s.temperature,
   }));
 
   const humChartData = history.map((s) => ({
-    time: new Date(s.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    time: formatShortTime(s.timestamp),
     humidity: s.humidity,
   }));
 
@@ -55,7 +56,7 @@ export default async function EnvironmentPage() {
           temperature={latest?.temperature ?? null}
           humidity={latest?.humidity ?? null}
           isValid={latest?.isValid ?? false}
-          lastReadingTime={latest ? new Date(latest.timestamp).toLocaleTimeString() : undefined}
+          lastReadingTime={latest ? formatTimeOnly(latest.timestamp) : undefined}
           errorMessage={latest?.errorMessage}
         />
       </div>

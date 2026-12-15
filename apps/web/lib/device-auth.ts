@@ -1,9 +1,13 @@
+
 import { NextResponse } from "next/server";
 import crypto from "crypto";
 
+/**
+ * Returns the configured device authentication token.
+ * No insecure fallback or default secret is permitted.
+ */
 export function getExpectedDeviceToken(): string {
-  // Never fall back to an insecure default secret
-  return process.env.API_DEVICE_TOKEN || "";
+  return (process.env.API_DEVICE_TOKEN || "").trim();
 }
 
 export interface AuthResult {
@@ -13,15 +17,17 @@ export interface AuthResult {
 }
 
 /**
- * Constant-time string comparison to prevent timing attacks.
+ * Constant-time comparison of two non-empty tokens.
  */
 function timingSafeCompare(a: string, b: string): boolean {
   try {
     const bufA = Buffer.from(a, "utf8");
     const bufB = Buffer.from(b, "utf8");
-    if (bufA.length !== bufB.length) {
+
+    if (bufA.length === 0 || bufA.length !== bufB.length) {
       return false;
     }
+
     return crypto.timingSafeEqual(bufA, bufB);
   } catch {
     return false;
@@ -29,62 +35,107 @@ function timingSafeCompare(a: string, b: string): boolean {
 }
 
 /**
- * Validates device credentials from HTTP headers against the configured server device token.
+ * Extracts a device token from supported authentication headers.
  */
-export function validateDeviceToken(request: Request, expectedOverride?: string): AuthResult {
-  const headerToken = request.headers.get("x-device-token");
-  const authHeader = request.headers.get("authorization");
+function extractDeviceToken(request: Request): string | null {
+  const headerToken = request.headers
+    .get("x-device-token")
+    ?.trim();
 
-  let bearerToken: string | null = null;
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    bearerToken = authHeader.substring(7).trim();
+  if (headerToken) {
+    return headerToken;
   }
 
-  const token = headerToken || bearerToken;
-  const expectedToken = expectedOverride || getExpectedDeviceToken();
+  const authHeader = request.headers.get("authorization") || "";
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
 
-  // Fail securely if the server does not have API_DEVICE_TOKEN configured
+  return bearerMatch?.[1]?.trim() || null;
+}
+
+/**
+ * Validates device credentials against the server configuration.
+ */
+export function validateDeviceToken(
+  request: Request,
+  expectedOverride?: string
+): AuthResult {
+  const token = extractDeviceToken(request);
+
+  const expectedToken = (
+    expectedOverride || getExpectedDeviceToken()
+  ).trim();
+
+  // Server configuration must contain a valid token.
   if (!expectedToken) {
+    console.error(
+      "[DEVICE AUTH] API_DEVICE_TOKEN is missing on the server."
+    );
+
     return {
       authorized: false,
-      error: "Device ingestion unavailable: API_DEVICE_TOKEN is not configured on the server. Rejecting requests.",
+      error: "API_DEVICE_TOKEN is not configured on the server.",
       status: 500,
     };
   }
 
+  // Reject requests without credentials.
   if (!token) {
     return {
       authorized: false,
-      error: "Authentication failed: Missing X-Device-Token or Authorization Bearer header.",
+      error: "Missing X-Device-Token or Authorization Bearer header.",
       status: 401,
     };
   }
 
-  if (!timingSafeCompare(token, expectedToken)) {
+  // Compare credentials securely.
+  const authorized = timingSafeCompare(token, expectedToken);
+
+  // Safe diagnostics: never print token contents.
+  if (process.env.NODE_ENV === "development") {
+    console.info("[DEVICE AUTH] Authentication diagnostic:", {
+      receivedTokenLength: token.length,
+      expectedTokenLength: expectedToken.length,
+      authorized,
+    });
+  }
+
+  if (!authorized) {
     return {
       authorized: false,
-      error: "Authentication failed: Invalid device credentials.",
+      error: "Invalid device credentials.",
       status: 401,
     };
   }
 
-  return { authorized: true };
+  return {
+    authorized: true,
+  };
 }
 
 /**
  * Enforces device authentication on Next.js API routes.
- * Returns a 401 or 500 NextResponse if unauthorized, or null if authorized.
+ * Returns an error response when unauthorized, otherwise null.
  */
-export function enforceDeviceAuth(request: Request, expectedOverride?: string): NextResponse | null {
+export function enforceDeviceAuth(
+  request: Request,
+  expectedOverride?: string
+): NextResponse | null {
   const result = validateDeviceToken(request, expectedOverride);
+
   if (!result.authorized) {
     return NextResponse.json(
       {
-        error: result.status === 500 ? "ConfigurationError" : "Unauthorized",
+        error:
+          result.status === 500
+            ? "ConfigurationError"
+            : "Unauthorized",
         message: result.error,
       },
-      { status: result.status || 401 }
+      {
+        status: result.status || 401,
+      }
     );
   }
+
   return null;
 }

@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <DHT.h>
+#include <math.h>
 
 struct SensorData {
   float temperature;
@@ -22,9 +23,13 @@ private:
   SensorData _currentData;
 
 public:
-  SensorManager(uint8_t pin = 14, uint8_t type = DHT11, unsigned long sampleInterval = 10000)
-    : _pin(pin), _type(type), _sampleIntervalMs(sampleInterval), _lastSampleMs(0) {
-    _dht = new DHT(_pin, _type);
+  SensorManager(uint8_t pin = 14, uint8_t type = DHT11,
+                unsigned long sampleInterval = 10000)
+    : _dht(new DHT(pin, type)),
+      _pin(pin),
+      _type(type),
+      _lastSampleMs(0),
+      _sampleIntervalMs(sampleInterval) {
     _currentData.temperature = NAN;
     _currentData.humidity = NAN;
     _currentData.isValid = false;
@@ -38,64 +43,55 @@ public:
 
   void begin() {
     _dht->begin();
-    Serial.printf("[Sensor] DHT11 initialized on GPIO %d\n", _pin);
-    // Initial read
+    Serial.printf("[Sensor] DHT11 initialized on GPIO %u\n", _pin);
+    delay(2000);
     readNow();
+    _lastSampleMs = millis();
   }
 
   bool update() {
-    unsigned long now = millis();
-    if (now - _lastSampleMs >= _sampleIntervalMs || _lastSampleMs == 0) {
-      _lastSampleMs = now;
-      return readNow();
-    }
-    return false;
+    if (millis() - _lastSampleMs < _sampleIntervalMs) return false;
+    return readNow();
   }
 
   bool readNow() {
-    float h = _dht->readHumidity();
-    float t = _dht->readTemperature();
+    _lastSampleMs = millis();
 
-    // Check if any reads failed (NaN check)
-    if (isnan(h) || isnan(t)) {
+    float humidity = _dht->readHumidity();
+    float temperature = _dht->readTemperature();
+
+    if (isnan(humidity) || isnan(temperature)) {
       _currentData.isValid = false;
-      _currentData.errorMsg = "DHT read error: returned NaN";
+      _currentData.errorMsg = "DHT11 returned NaN";
       Serial.println(F("[Sensor] Warning: Failed to read from DHT11 sensor!"));
       return false;
     }
 
-    // DHT11 physical limits sanity check (0-50 C, 20-90% RH)
-    if (t < -20.0 || t > 80.0 || h < 0.0 || h > 100.0) {
+    // DHT11 nominal operating range; reject impossible/corrupt values.
+    if (temperature < 0.0f || temperature > 50.0f ||
+        humidity < 20.0f || humidity > 90.0f) {
       _currentData.isValid = false;
-      _currentData.errorMsg = "DHT reading outside realistic boundaries";
+      _currentData.errorMsg = "Reading outside DHT11 nominal range";
+      Serial.printf("[Sensor] Rejected reading: %.1f C, %.1f %% RH\n",
+                    temperature, humidity);
       return false;
     }
 
-    _currentData.temperature = t;
-    _currentData.humidity = h;
+    _currentData.temperature = temperature;
+    _currentData.humidity = humidity;
     _currentData.isValid = true;
     _currentData.lastReadTime = millis();
     _currentData.errorMsg = nullptr;
 
-    Serial.printf("[Sensor] DHT11: Temp = %.1f C, Humidity = %.1f %%\n", t, h);
+    Serial.printf("[Sensor] DHT11: Temp = %.1f C, Humidity = %.1f %%\n",
+                  temperature, humidity);
     return true;
   }
 
-  SensorData getData() const {
-    return _currentData;
-  }
-
-  float getTemperature() const {
-    return _currentData.isValid ? _currentData.temperature : NAN;
-  }
-
-  float getHumidity() const {
-    return _currentData.isValid ? _currentData.humidity : NAN;
-  }
-
-  bool isValid() const {
-    return _currentData.isValid;
-  }
+  SensorData getData() const { return _currentData; }
+  float getTemperature() const { return _currentData.isValid ? _currentData.temperature : NAN; }
+  float getHumidity() const { return _currentData.isValid ? _currentData.humidity : NAN; }
+  bool isValid() const { return _currentData.isValid; }
 };
 
 #endif // SENSOR_MANAGER_H

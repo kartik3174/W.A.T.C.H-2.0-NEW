@@ -20,6 +20,8 @@ apps/web/storage/captures/
 .env.test.local
 .env.production.local
 firmware/esp32-cam/config.h
+**/config.h
+*backup*/
 
 # Python
 __pycache__/
@@ -59,3 +61,7 @@ yarn-error.log*
 .DS_Store
 Thumbs.db
 WATCH_v2.0_source.zip
+
+# Local runtime storage & test captures
+apps/web/storage/events.json
+apps/web/storage/captures/*

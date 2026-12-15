@@ -52,7 +52,7 @@ function DevicesContent() {
         const data = await res.json();
         let list: DeviceInfo[] = data.devices || [];
         if (isHwOnly) {
-          list = list.filter((d) => !d.isDemo && !d.deviceId.startsWith("WATCH-CAM-00"));
+          list = list.filter((d) => !d.isDemo);
         }
 
         // Auto-select if deviceId is provided in URL

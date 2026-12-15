@@ -1,26 +1,38 @@
 #ifndef CAMERA_MANAGER_H
 #define CAMERA_MANAGER_H
 
-#include "esp_camera.h"
 #include <Arduino.h>
-
-#if __has_include("config.h")
-  #include "config.h"
-#elif __has_include("config.example.h")
-  #include "config.example.h"
-#endif
+#include <string.h>
+#include "esp_camera.h"
+#include "config.h"
 
 class CameraManager {
 private:
   bool _initialized;
   camera_config_t _config;
+  uint16_t _sensorPid;
+  const char* _sensorModel;
 
 public:
-  CameraManager() : _initialized(false) {}
+  CameraManager() : _initialized(false), _sensorPid(0), _sensorModel("UNKNOWN") {
+    memset(&_config, 0, sizeof(_config));
+  }
 
-  bool begin(framesize_t initialFrameSize = FRAMESIZE_VGA, int jpegQuality = 12) {
+  bool begin(
+    framesize_t initialFrameSize = FRAMESIZE_QVGA,
+    int jpegQuality = 12
+  ) {
+    if (_initialized) {
+      Serial.println(F("[Camera] Camera already initialized."));
+      return true;
+    }
+
+    memset(&_config, 0, sizeof(_config));
+
     _config.ledc_channel = LEDC_CHANNEL_0;
     _config.ledc_timer = LEDC_TIMER_0;
+    _config.xclk_freq_hz = 20000000;
+
     _config.pin_d0 = Y2_GPIO_NUM;
     _config.pin_d1 = Y3_GPIO_NUM;
     _config.pin_d2 = Y4_GPIO_NUM;
@@ -29,6 +41,7 @@ public:
     _config.pin_d5 = Y7_GPIO_NUM;
     _config.pin_d6 = Y8_GPIO_NUM;
     _config.pin_d7 = Y9_GPIO_NUM;
+
     _config.pin_xclk = XCLK_GPIO_NUM;
     _config.pin_pclk = PCLK_GPIO_NUM;
     _config.pin_vsync = VSYNC_GPIO_NUM;
@@ -37,77 +50,112 @@ public:
     _config.pin_sccb_scl = SIOC_GPIO_NUM;
     _config.pin_pwdn = PWDN_GPIO_NUM;
     _config.pin_reset = RESET_GPIO_NUM;
-    _config.xclk_freq_hz = 20000000;
-    _config.pixel_format = PIXFORMAT_JPEG;
 
-    // Check if PSRAM is present on AI-Thinker board
+    _config.pixel_format = PIXFORMAT_JPEG;
+    _config.frame_size = initialFrameSize;
+    _config.jpeg_quality = jpegQuality;
+
     if (psramFound()) {
-      Serial.println(F("[Camera] PSRAM found. Configuring high buffer count."));
-      _config.frame_size = initialFrameSize;
-      _config.jpeg_quality = jpegQuality;
+      Serial.println(F("[Camera] PSRAM detected; enabling dual PSRAM framebuffers."));
+      _config.fb_location = CAMERA_FB_IN_PSRAM;
       _config.fb_count = 2;
       _config.grab_mode = CAMERA_GRAB_LATEST;
     } else {
-      Serial.println(F("[Camera] Warning: PSRAM not found. Downgrading frame size to QVGA to avoid OOM."));
-      _config.frame_size = FRAMESIZE_QVGA;
-      _config.jpeg_quality = 16;
+      Serial.println(F("[Camera] PSRAM not detected; using conservative QVGA."));
+      _config.fb_location = CAMERA_FB_IN_DRAM;
       _config.fb_count = 1;
       _config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
+      _config.frame_size = FRAMESIZE_QVGA;
+      _config.jpeg_quality = 16;
     }
+
+    Serial.println(F("[Camera] Initializing AI-Thinker camera..."));
+    Serial.printf("[Camera] PWDN=%d RESET=%d XCLK=%d SDA=%d SCL=%d\n",
+                  PWDN_GPIO_NUM, RESET_GPIO_NUM, XCLK_GPIO_NUM,
+                  SIOD_GPIO_NUM, SIOC_GPIO_NUM);
 
     esp_err_t err = esp_camera_init(&_config);
     if (err != ESP_OK) {
-      Serial.printf("[Camera] Init failed with error 0x%x\n", err);
+      Serial.printf("[Camera] Initialization failed: 0x%x\n", err);
       _initialized = false;
       return false;
     }
 
     sensor_t* s = esp_camera_sensor_get();
-    if (s != nullptr) {
-      // OV2640 tuning for outdoor wildlife clarity
-      s->set_brightness(s, 0);     // -2 to 2
-      s->set_contrast(s, 1);       // -2 to 2
-      s->set_saturation(s, 0);     // -2 to 2
-      s->set_whitebal(s, 1);       // Auto white balance enabled
-      s->set_awb_gain(s, 1);
-      s->set_wb_mode(s, 0);        // Auto WB
-      s->set_exposure_ctrl(s, 1);  // Auto exposure
-      s->set_aec2(s, 0);
-      s->set_gain_ctrl(s, 1);      // Auto gain
-      s->set_agc_gain(s, 0);
-      s->set_gainceiling(s, (gainceiling_t)2);
-      s->set_bpc(s, 0);
-      s->set_wpc(s, 1);
-      s->set_raw_gma(s, 1);
-      s->set_lenc(s, 1);
-      s->set_hmirror(s, 0);
-      s->set_vflip(s, 0);
-      s->set_dcw(s, 1);
-      s->set_colorbar(s, 0);
+    if (s == nullptr) {
+      Serial.println(F("[Camera] ERROR: Sensor handle unavailable."));
+      esp_camera_deinit();
+      return false;
     }
 
+    Serial.printf("[Camera] Sensor PID: 0x%04X\n", s->id.PID);
+    _sensorPid = s->id.PID;
+    if (s->id.PID == 0x3660) {
+      _sensorModel = "OV3660";
+      Serial.println(F("[Camera] Detected OV3660 sensor."));
+    } else if (s->id.PID == 0x2642) {
+      _sensorModel = "OV2640";
+      Serial.println(F("[Camera] Detected OV2640 sensor."));
+    } else {
+      _sensorModel = "UNKNOWN";
+      Serial.println(F("[Camera] Detected an unlisted sensor model."));
+    }
+
+    s->set_brightness(s, 0);
+    s->set_contrast(s, 0);
+    s->set_saturation(s, 0);
+    s->set_whitebal(s, 1);
+    s->set_awb_gain(s, 1);
+    s->set_wb_mode(s, 0);
+    s->set_exposure_ctrl(s, 1);
+    s->set_gain_ctrl(s, 1);
+    s->set_hmirror(s, 0);
+    s->set_lenc(s, 1);
+    s->set_colorbar(s, 0);
+
+    // Apply sensor-specific orientations
+    if (_sensorPid == 0x3660) {
+      // OV3660 is mounted inverted relative to OV2640 on AI-Thinker modules
+      s->set_vflip(s, 1);
+      s->set_brightness(s, 1);
+    } else {
+      s->set_vflip(s, 0);
+    }
+
+    s->set_framesize(s, initialFrameSize);
+
     _initialized = true;
-    Serial.println(F("[Camera] OV2640 camera successfully initialized."));
+    Serial.printf("[Camera] %s camera initialization successful.\n", _sensorModel);
     return true;
+  }
+
+  uint16_t getSensorPid() const {
+    return _sensorPid;
+  }
+
+  const char* getSensorModel() const {
+    return _sensorModel;
   }
 
   camera_fb_t* capture() {
     if (!_initialized) {
-      Serial.println(F("[Camera] Cannot capture: Camera not initialized."));
+      Serial.println(F("[Camera] Capture skipped: camera not initialized."));
       return nullptr;
     }
+
     camera_fb_t* fb = esp_camera_fb_get();
-    if (!fb) {
-      Serial.println(F("[Camera] Frame buffer capture failed."));
+    if (fb == nullptr) {
+      Serial.println(F("[Camera] Frame capture failed."));
       return nullptr;
     }
+
+    Serial.printf("[Camera] Image captured: %u bytes, %u x %u\n",
+                  static_cast<unsigned>(fb->len), fb->width, fb->height);
     return fb;
   }
 
   void release(camera_fb_t* fb) {
-    if (fb) {
-      esp_camera_fb_return(fb);
-    }
+    if (fb != nullptr) esp_camera_fb_return(fb);
   }
 
   bool isReady() const {
@@ -115,11 +163,24 @@ public:
   }
 
   bool setResolution(framesize_t newSize) {
+    if (!_initialized) return false;
     sensor_t* s = esp_camera_sensor_get();
-    if (s != nullptr) {
-      return (s->set_framesize(s, newSize) == 0);
+    if (s == nullptr) return false;
+    int result = s->set_framesize(s, newSize);
+    if (result == 0) {
+      Serial.printf("[Camera] Resolution updated to frame size %d\n", (int)newSize);
+      return true;
     }
+    Serial.println(F("[Camera] Resolution change failed."));
     return false;
+  }
+
+  void end() {
+    if (_initialized) {
+      esp_camera_deinit();
+      _initialized = false;
+      Serial.println(F("[Camera] Camera deinitialized."));
+    }
   }
 };
 

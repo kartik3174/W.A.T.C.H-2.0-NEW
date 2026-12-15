@@ -21,10 +21,19 @@ import {
   Users,
 } from "lucide-react";
 
+function sanitizeRedirectTarget(raw: string | null): string {
+  if (!raw) return "/dashboard";
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
+    return "/dashboard";
+  }
+  return trimmed;
+}
+
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const from = searchParams.get("from") || "/dashboard";
+  const from = sanitizeRedirectTarget(searchParams.get("from"));
 
   const [activeTab, setActiveTab] = useState<"login" | "policy">("login");
   const [email, setEmail] = useState("");

@@ -1,112 +1,63 @@
-# W.A.T.C.H. ESP32-CAM Firmware Guide
+# W.A.T.C.H v2.0 — Dedicated MJPEG streaming update
 
-This directory contains the production-ready Arduino firmware for the **W.A.T.C.H** (Wildlife AI Tracking & Conservation Hub) IoT camera node.
+## What changed
+- Port 80 remains the synchronous Arduino `WebServer` for `/`, `/status`, `/sensors`, `/capture`, `/buzzer/on`, and `/buzzer/off`.
+- Port 81 is a dedicated FreeRTOS task serving `GET /stream` as multipart MJPEG.
+- The stream task uses the same camera mutex as motion capture and snapshot handlers.
+- Every acquired camera framebuffer is returned with `esp_camera_fb_return()`.
+- TCP writes are retried until the complete header/frame has been sent or the client times out/disconnects.
+- Main `loop()` remains responsible for sensor sampling, PIR state, and backend heartbeat.
+- Sensor manager is included with 2-second DHT startup stabilization and 10-second sampling.
+- Camera manager keeps PSRAM-aware initialization and reports actual sensor PID.
 
----
+## Files to replace
+Copy these files into `firmware/esp32-cam/`, replacing the existing files:
+- `esp32-cam.ino`
+- `network_manager.h`
+- `camera_manager.h`
+- `sensor_manager.h`
 
-## 1. Hardware Architecture & Components
+Keep your existing project-specific files unchanged:
+- `config.h` (do not overwrite; it contains your local credentials)
+- `api_manager.h`
+- `motion_manager.h`
 
-| Component | Model / Spec | Purpose |
-|---|---|---|
-| **MCU & Wi-Fi** | AI-Thinker ESP32-CAM (with 4MB PSRAM) | Central processor, Wi-Fi radio, HTTP endpoints |
-| **Camera** | Omnivision OV2640 (2 Megapixel) | Live MJPEG video stream, high-resolution photo capture |
-| **Motion Sensor** | HC-SR501 Passive Infrared (PIR) | Autonomous thermal motion detection trigger |
-| **Environmental** | DHT11 (or DHT22) | Real-time ambient temperature and relative humidity |
-| **Flash / Light** | Onboard High-Power White LED (GPIO 4) | Night illumination for camera snapshots |
-| **Status LED** | Onboard Red LED (GPIO 33, active LOW) | Boot and network status indicator |
+The sketch still depends on the APIs already present in your `ApiManager` and `MotionManager`.
 
----
+## Stream URL
+`http://<ESP32-IP>:81/stream`
 
-## 2. Pin Mapping & Wiring Diagram
+For the current device:
+`http://10.101.3.205:81/stream`
 
-### Critical Pin Reservations on AI-Thinker ESP32-CAM:
-Because the OV2640 camera utilizes 16 GPIO pins, only a few external pins are exposed for sensors.
+Port 80 continues to serve the JSON/status/snapshot/actuator endpoints.
 
-| Peripheral | Board Pin | Notes & Boot Constraints |
-|---|---|---|
-| **PIR Sensor (HC-SR501)** | `GPIO 13` | Digital Input. Safe to use when microSD is disabled or in 1-bit mode. |
-| **DHT11 Sensor Data** | `GPIO 14` | 1-Wire Digital Input with 4.7kΩ pull-up resistor to 3.3V. |
-| **Camera XCLK** | `GPIO 0` | Boot strapping pin (must be pulled to GND only during flashing). |
-| **Flash LED** | `GPIO 4` | Active HIGH. Avoid pulling high during boot. |
-| **Onboard Red LED** | `GPIO 33` | Active LOW. Indicates Wi-Fi connection and capture events. |
-| **UART Programming** | `U0TXD (GPIO 1)`, `U0RXD (GPIO 3)` | Used for FTDI serial upload at 115200 baud. |
-
-### Wiring:
-
+## Dashboard change
+Update the camera component's stream URL builder to use port 81:
+```ts
+const streamUrl = `http://${cameraIp}:81/stream`;
 ```
-[HC-SR501 PIR]
-  VCC  -----> 5V (ESP32-CAM 5V Pin)
-  GND  -----> GND
-  OUT  -----> GPIO 13
+Do not route this MJPEG stream through the Next.js server. The browser should connect directly to the ESP32 LAN address.
 
-[DHT11 Sensor]
-  VCC  -----> 3.3V (or 5V if module has onboard regulator)
-  GND  -----> GND
-  DATA -----> GPIO 14 (with 4.7kΩ - 10kΩ resistor connected to 3.3V)
+## Arduino IDE
+- Board: AI Thinker ESP32-CAM
+- PSRAM: Enabled
+- Partition: use the existing working partition setting
+- Upload speed: retain the speed that previously uploaded successfully
+- Serial Monitor: 115200 baud
 
-[Power Supply]
-  5V Power Adapter (5V / 2A recommended) -----> 5V and GND pins of ESP32-CAM
-```
+## Test order
+1. Upload the firmware.
+2. Confirm Serial Monitor prints:
+   `[Stream] Dedicated MJPEG server listening on port 81.`
+3. Open `http://10.101.3.205:81/status`? No: status remains on port 80:
+   `http://10.101.3.205/status`
+4. Open `http://10.101.3.205:81/stream` and verify moving images.
+5. While streaming, verify DHT11 readings and PIR detection continue in Serial Monitor.
+6. Stop the browser stream and verify the stream task logs client disconnect.
+7. Verify a motion event still uploads successfully (HTTP 201).
 
-> **IMPORTANT: Power Supply Warning:**
-> ESP32-CAM draws up to 310mA during Wi-Fi transmission bursts and 450mA when the camera and flash are active. Do not power the board directly from the 3.3V pin of a cheap FTDI adapter, as it will trigger ESP32 brownout resets (`Brownout detector was triggered`). Always supply a solid 5V / 2A source to the 5V pin.
-
----
-
-## 3. Arduino IDE Setup & Configuration
-
-1. Install **Arduino IDE** (version 2.0+ or 1.8.x).
-2. Open **File > Preferences** and add the ESP32 board manager URL:
-   `https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json`
-3. Open **Tools > Board > Boards Manager**, search for `esp32` by Espressif, and install version `2.0.14` or newer.
-4. Install required libraries from **Tools > Manage Libraries**:
-   - `DHT sensor library` by Adafruit
-   - `Adafruit Unified Sensor` by Adafruit
-5. Configure the board settings under the **Tools** menu:
-   - **Board:** `AI Thinker ESP32-CAM`
-   - **CPU Frequency:** `240MHz (WiFi/BT)`
-   - **Flash Frequency:** `80MHz`
-   - **Flash Mode:** `QIO`
-   - **Partition Scheme:** `Huge APP (3MB No OTA/1MB SPIFFS)`
-   - **Core Debug Level:** `None` (or `Info` for debugging)
-   - **PSRAM:** `Enabled`
-
----
-
-## 4. Flashing Instructions
-
-The AI-Thinker ESP32-CAM does not have a built-in USB port. Use an **FTDI USB-to-UART module**:
-
-1. Connect FTDI to ESP32-CAM:
-   - FTDI `VCC (5V)` -> ESP32-CAM `5V`
-   - FTDI `GND` -> ESP32-CAM `GND`
-   - FTDI `TX`  -> ESP32-CAM `U0RXD`
-   - FTDI `RX`  -> ESP32-CAM `U0TXD`
-2. **Flash Mode Jumper:**
-   - Connect **`GPIO 0` to `GND`** using a jumper wire.
-3. Plug the FTDI adapter into your computer.
-4. Press the **RESET** button on the ESP32-CAM to enter the bootloader.
-5. In Arduino IDE, copy `config.example.h` to `config.h` and update your Wi-Fi credentials and backend IP.
-6. Click **Upload**.
-7. Once upload is complete:
-   - **Disconnect the jumper between `GPIO 0` and `GND`**.
-   - Press the **RESET** button to run normal firmware.
-   - Open Serial Monitor at **115200 baud** to view boot logs and IP address.
-
----
-
-## 5. Firmware HTTP Endpoints
-
-When connected to Wi-Fi, the ESP32-CAM serves the following local endpoints:
-
-- `GET /status`: Returns JSON formatted telemetry (uptime, IP, RSSI, heap, sensor health).
-- `GET /sensors`: Returns current temperature (°C) and relative humidity (%).
-- `GET /capture`: Takes an on-demand snapshot and returns a JPEG image.
-- `GET /stream`: MJPEG live camera stream accessible by browser at `http://<device-ip>/stream`.
-
----
-
-## 6. Standalone vs Connected Behavior
-
-- **Connected to Wi-Fi:** Sends 30s heartbeats to W.A.T.C.H backend, responds to live stream requests, and posts motion events with sensor readings immediately.
-- **Offline / Disconnected:** PIR motion detection and local debounce logic continue running autonomously on the ESP32 hardware without hanging or failing.
+## Notes
+- This implementation intentionally supports one active MJPEG viewer at a time to limit ESP32-CAM RAM and camera contention.
+- `WiFiServer` on port 81 runs in its own FreeRTOS task. This avoids adding ESPAsyncWebServer/AsyncTCP library-version dependencies while keeping long-running stream handling separate from the main WebServer loop.
+- It has not been compiled against the exact Arduino-ESP32 core and installed library versions on your machine. Compile before flashing; share any compiler output for targeted correction.

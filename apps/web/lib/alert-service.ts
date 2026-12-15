@@ -3,8 +3,14 @@ import { getAdminFirestore, isFirebaseConfigured } from "./firebase/admin";
 import { DEMO_ALERTS } from "./mock-data";
 import { isDemoMode } from "./device-service";
 
-const inMemoryAlerts: AlertItem[] = [];
-const lastAlertTimes = new Map<string, number>();
+declare global {
+  var __watchInMemoryAlerts: AlertItem[] | undefined;
+  var __watchLastAlertTimes: Map<string, number> | undefined;
+}
+const inMemoryAlerts: AlertItem[] =
+  globalThis.__watchInMemoryAlerts ?? (globalThis.__watchInMemoryAlerts = []);
+const lastAlertTimes: Map<string, number> =
+  globalThis.__watchLastAlertTimes ?? (globalThis.__watchLastAlertTimes = new Map<string, number>());
 const ALERT_COOLDOWN_MS = 5 * 60 * 1000; // 5 minute deduplication window
 
 export { DEFAULT_THRESHOLDS };
@@ -17,7 +23,10 @@ export class AlertService {
     if (isFirebaseConfigured()) {
       const db = getAdminFirestore()!;
       const snap = await db.collection("alerts").orderBy("timestamp", "desc").limit(limit).get();
-      realAlerts = snap.docs.map((doc) => ({ id: doc.id, ...(doc.data() as Omit<AlertItem, "id">) }));
+      realAlerts = snap.docs.map((doc: { id: string; data: () => unknown }) => ({
+        id: doc.id,
+        ...(doc.data() as Omit<AlertItem, "id">),
+      }));
     } else {
       realAlerts = [...inMemoryAlerts].sort(
         (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()

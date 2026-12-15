@@ -3,7 +3,7 @@ import { TemperatureChart } from "@/components/charts/TemperatureChart";
 import { HumidityChart } from "@/components/charts/HumidityChart";
 import { History, Thermometer, Droplets, ArrowLeft } from "lucide-react";
 import Link from "next/link";
-import { formatTimestamp } from "@/lib/utils";
+import { formatTimestamp, formatShortTime } from "@/lib/utils";
 
 export const revalidate = 0;
 
@@ -11,12 +11,12 @@ export default async function EnvironmentalHistoryPage() {
   const history = await SensorService.getHistory(50);
 
   const tempChartData = history.map((s) => ({
-    time: new Date(s.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    time: formatShortTime(s.timestamp),
     temperature: s.temperature,
   }));
 
   const humChartData = history.map((s) => ({
-    time: new Date(s.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    time: formatShortTime(s.timestamp),
     humidity: s.humidity,
   }));
 
