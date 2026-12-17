@@ -92,8 +92,26 @@ public:
     return _eventCounter;
   }
 
-  void setCooldown(unsigned long ms) {
+  bool setCooldown(unsigned long ms) {
+    if (ms < 1000 || ms > 120000) return false;
     _cooldownMs = ms;
+    Serial.printf("[Motion] PIR cooldown updated to %lu ms\n", _cooldownMs);
+    return true;
+  }
+
+  unsigned long getCooldown() const {
+    return _cooldownMs;
+  }
+
+  bool setDebounce(unsigned long ms) {
+    if (ms < 50 || ms > 5000) return false;
+    _debounceMs = ms;
+    Serial.printf("[Motion] PIR debounce updated to %lu ms\n", _debounceMs);
+    return true;
+  }
+
+  unsigned long getDebounce() const {
+    return _debounceMs;
   }
 };
 

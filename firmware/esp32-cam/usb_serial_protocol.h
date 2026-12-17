@@ -208,10 +208,10 @@ private:
     }
 
     if (msgType == MSG_COMMAND) {
-      // Acknowledge receipt of the command frame
-      sendAck(seq, msgType, 0);
       if (_cmdCallback != nullptr) {
         _cmdCallback(reinterpret_cast<const char*>(payload), seq);
+      } else {
+        sendAck(seq, msgType, 0);
       }
     }
   }
@@ -335,13 +335,43 @@ public:
     return sendFrame(MSG_ACK, payload, sizeof(payload));
   }
 
+  bool sendCommandAck(uint32_t ackedSeq, const char* cmd, const char* message) {
+    uint8_t payload[320];
+    writeU32LE(&payload[0], ackedSeq);
+    payload[4] = MSG_COMMAND;
+    payload[5] = 0;
+
+    int jsonLen = snprintf(
+      reinterpret_cast<char*>(&payload[6]),
+      sizeof(payload) - 6,
+      "{\"deviceId\":\"%s\",\"seq\":%lu,\"cmd\":\"%s\",\"status\":\"ack\",\"message\":\"%s\"}",
+      _deviceId,
+      static_cast<unsigned long>(ackedSeq),
+      cmd != nullptr ? cmd : "UNKNOWN",
+      message != nullptr ? message : "OK"
+    );
+
+    if (jsonLen < 0) {
+      return sendAck(ackedSeq, MSG_COMMAND, 0);
+    }
+    size_t totalLen = 6 + static_cast<size_t>(jsonLen);
+    if (totalLen > USB_MAX_PAYLOAD_SIZE) totalLen = 6;
+    return sendFrame(MSG_ACK, payload, static_cast<uint16_t>(totalLen));
+  }
+
   bool sendError(uint16_t errorCode, const char* message) {
-    char buf[256];
+    return sendCommandError(0, errorCode, "", message);
+  }
+
+  bool sendCommandError(uint32_t relatedSeq, uint16_t errorCode, const char* cmd, const char* message) {
+    char buf[320];
     snprintf(
       buf,
       sizeof(buf),
-      "{\"deviceId\":\"%s\",\"code\":%u,\"message\":\"%s\"}",
+      "{\"deviceId\":\"%s\",\"seq\":%lu,\"cmd\":\"%s\",\"code\":%u,\"message\":\"%s\"}",
       _deviceId,
+      static_cast<unsigned long>(relatedSeq),
+      cmd != nullptr ? cmd : "",
       static_cast<unsigned>(errorCode),
       message != nullptr ? message : "Unknown error"
     );
@@ -395,20 +425,44 @@ public:
     return sendJsonFrame(MSG_DEVICE_INFO, buf);
   }
 
-  bool sendDeviceStatus(bool cameraReady, bool wifiUp, const char* ipAddr, int32_t rssi, uint32_t uptimeSec, uint32_t freeHeap) {
-    char buf[320];
-    snprintf(
-      buf,
-      sizeof(buf),
-      "{\"deviceId\":\"%s\",\"cameraInitialized\":%s,\"wifiConnected\":%s,\"ipAddress\":\"%s\",\"rssi\":%ld,\"uptimeSeconds\":%lu,\"freeHeap\":%lu,\"transport\":\"USB\"}",
-      _deviceId,
-      cameraReady ? "true" : "false",
-      wifiUp ? "true" : "false",
-      ipAddr != nullptr ? ipAddr : "0.0.0.0",
-      static_cast<long>(rssi),
-      static_cast<unsigned long>(uptimeSec),
-      static_cast<unsigned long>(freeHeap)
-    );
+  bool sendDeviceStatus(
+    bool cameraReady,
+    bool wifiUp,
+    const char* ipAddr,
+    int32_t rssi,
+    uint32_t uptimeSec,
+    uint32_t freeHeap,
+    const char* configJson = nullptr
+  ) {
+    char buf[640];
+    if (configJson != nullptr && strlen(configJson) > 0) {
+      snprintf(
+        buf,
+        sizeof(buf),
+        "{\"deviceId\":\"%s\",\"cameraInitialized\":%s,\"wifiConnected\":%s,\"ipAddress\":\"%s\",\"rssi\":%ld,\"uptimeSeconds\":%lu,\"freeHeap\":%lu,\"transport\":\"USB\",\"config\":%s}",
+        _deviceId,
+        cameraReady ? "true" : "false",
+        wifiUp ? "true" : "false",
+        ipAddr != nullptr ? ipAddr : "0.0.0.0",
+        static_cast<long>(rssi),
+        static_cast<unsigned long>(uptimeSec),
+        static_cast<unsigned long>(freeHeap),
+        configJson
+      );
+    } else {
+      snprintf(
+        buf,
+        sizeof(buf),
+        "{\"deviceId\":\"%s\",\"cameraInitialized\":%s,\"wifiConnected\":%s,\"ipAddress\":\"%s\",\"rssi\":%ld,\"uptimeSeconds\":%lu,\"freeHeap\":%lu,\"transport\":\"USB\"}",
+        _deviceId,
+        cameraReady ? "true" : "false",
+        wifiUp ? "true" : "false",
+        ipAddr != nullptr ? ipAddr : "0.0.0.0",
+        static_cast<long>(rssi),
+        static_cast<unsigned long>(uptimeSec),
+        static_cast<unsigned long>(freeHeap)
+      );
+    }
     return sendJsonFrame(MSG_DEVICE_STATUS, buf);
   }
 

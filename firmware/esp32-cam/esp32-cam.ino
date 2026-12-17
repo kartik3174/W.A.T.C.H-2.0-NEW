@@ -42,6 +42,7 @@
 #include "network_manager.h"
 #include "api_manager.h"
 #include "usb_serial_protocol.h"
+#include "offline_queue.h"
 
 // =========================================================================
 // COMPONENT SINGLETONS
@@ -80,6 +81,8 @@ UsbSerialProtocol usbProtocol(
   DEVICE_ID
 );
 
+OfflineRingBuffer offlineQueue;
+
 // =========================================================================
 // GLOBAL STATE
 // =========================================================================
@@ -95,8 +98,15 @@ uint8_t activeCommMode = COMM_MODE;
 bool pendingUsbSnapshot = false;
 bool pendingUsbStatus = false;
 bool pendingUsbReboot = false;
+bool usbStreamActive = false;
+unsigned long usbStreamStartedMs = 0;
+unsigned long usbStreamLastFrameMs = 0;
 uint32_t usbSnapshotCounter = 0;
+uint32_t usbPreviewCounter = 0;
 char pendingSnapshotReqId[48] = "";
+
+static constexpr unsigned long USB_STREAM_TIMEOUT_MS = 60000;
+static constexpr unsigned long USB_STREAM_INTERVAL_MS = 333;
 
 SemaphoreHandle_t cameraMutex = nullptr;
 
@@ -117,6 +127,7 @@ void handleBuzzerOff();
 void onMotionDetected(const char* eventId);
 void onUsbCommand(const char* jsonPayload, uint32_t seq);
 void processPendingUsbTasks();
+void drainOfflineQueue(bool usbPreferred);
 bool captureAndSendUsbSnapshot(const char* imageId, const char* eventId, bool isMotion);
 uint8_t* copyCameraFrameToBuffer(camera_fb_t* fb, size_t* outLen, uint16_t* outW, uint16_t* outH);
 
@@ -532,15 +543,37 @@ void loop() {
         lastUploadedTemp = curTemp;
         lastUploadedHum = curHum;
         lastSensorUploadTime = now;
-      } else if (!usbPreferred && network.isConnected() && backendRegistered) {
+      } else {
         lastSensorUploadTime = now;
-        Serial.println(F("[API] Sensor sync upload failed. Cooldown applied."));
+        offlineQueue.enqueueSensor(curTemp, curHum, true, now / 1000);
+        if (!usbPreferred && network.isConnected() && backendRegistered) {
+          Serial.println(F("[API] Sensor sync upload failed. Queued to offline ring-buffer."));
+        }
       }
     }
   }
 
   // 3. Update PIR motion detection.
   motion.update();
+
+  // 3b. Drain offline ring-buffer chronologically when USB or Wi-Fi is online.
+  if (!offlineQueue.isEmpty() && (usbPreferred || (activeCommMode != COMM_MODE_USB_SERIAL && network.isConnected() && backendRegistered))) {
+    drainOfflineQueue(usbPreferred);
+  }
+
+  // 3c. Throttled USB Live Preview streaming (~3 FPS, auto-stops after 60s inactivity).
+  if (usbStreamActive) {
+    if (!usbPreferred || (now - usbStreamStartedMs > USB_STREAM_TIMEOUT_MS)) {
+      usbStreamActive = false;
+      Serial.println(F("[USB-Stream] Live preview stopped (timeout or host disconnected)."));
+    } else if (cameraInitialized && (now - usbStreamLastFrameMs >= USB_STREAM_INTERVAL_MS)) {
+      usbStreamLastFrameMs = now;
+      usbPreviewCounter++;
+      char previewId[32];
+      snprintf(previewId, sizeof(previewId), "PREVIEW-%lu", static_cast<unsigned long>(usbPreviewCounter));
+      captureAndSendUsbSnapshot(previewId, "", false);
+    }
+  }
 
   // 4. Periodic backend communication.
   // Retry Wi-Fi registration if not yet registered (with exponential backoff).
@@ -700,8 +733,68 @@ void onUsbCommand(const char* jsonPayload, uint32_t seq) {
       activeCommMode = COMM_MODE_HYBRID;
     }
     pendingUsbStatus = true;
+  } else if (strstr(jsonPayload, "\"START_USB_STREAM\"") != nullptr) {
+    usbStreamActive = true;
+    usbStreamStartedMs = millis();
+    usbStreamLastFrameMs = 0;
+    usbProtocol.sendCommandAck(seq, "START_USB_STREAM", "USB live preview started");
+  } else if (strstr(jsonPayload, "\"STOP_USB_STREAM\"") != nullptr) {
+    usbStreamActive = false;
+    usbProtocol.sendCommandAck(seq, "STOP_USB_STREAM", "USB live preview stopped");
   } else if (strstr(jsonPayload, "\"REBOOT\"") != nullptr) {
     pendingUsbReboot = true;
+  }
+}
+
+void drainOfflineQueue(bool usbPreferred) {
+  const OfflineQueueItem* item = offlineQueue.peekOldest();
+  if (item == nullptr) return;
+
+  bool delivered = false;
+  if (item->type == OFFLINE_SENSOR) {
+    if (usbPreferred) {
+      delivered = usbProtocol.sendSensorData(
+        item->temperature,
+        item->humidity,
+        item->sensorValid,
+        item->uptimeSec
+      );
+    } else {
+      delivered = api.sendSensorReading(item->temperature, item->humidity, item->sensorValid);
+    }
+  } else if (item->type == OFFLINE_MOTION) {
+    if (usbPreferred) {
+      delivered = usbProtocol.sendMotionEvent(
+        item->eventId,
+        item->eventId,
+        item->temperature,
+        item->humidity,
+        item->uptimeSec
+      );
+      if (delivered && item->jpegCopy != nullptr && item->jpegLen > 0) {
+        usbProtocol.sendJpegSnapshot(
+          item->eventId,
+          item->eventId,
+          item->jpegCopy,
+          item->jpegLen,
+          item->width,
+          item->height,
+          true
+        );
+      }
+    } else {
+      delivered = api.sendMotionEventBuffer(
+        item->eventId,
+        item->temperature,
+        item->humidity,
+        item->jpegCopy,
+        item->jpegLen
+      );
+    }
+  }
+
+  if (delivered) {
+    offlineQueue.popOldest();
   }
 }
 
@@ -852,7 +945,17 @@ void onMotionDetected(const char* eventId) {
       Serial.println(F("[Event] Motion event upload failed."));
     }
   } else {
-    Serial.println(F("[Event] Neither USB bridge nor Wi-Fi backend available."));
+    offlineQueue.enqueueMotion(
+      eventId,
+      sensor.getTemperature(),
+      sensor.getHumidity(),
+      millis() / 1000,
+      imgCopy,
+      imgLen,
+      imgW,
+      imgH
+    );
+    Serial.println(F("[Event] Offline: motion event queued to PSRAM ring-buffer."));
   }
 
   if (imgCopy != nullptr) {

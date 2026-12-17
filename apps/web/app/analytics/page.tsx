@@ -4,7 +4,7 @@ import { SpeciesBarChart } from "@/components/charts/SpeciesBarChart";
 import { TemperatureChart } from "@/components/charts/TemperatureChart";
 import { HumidityChart } from "@/components/charts/HumidityChart";
 import { SensorService } from "@/lib/sensor-service";
-import { BarChart3, Clock, Cpu, Info, CheckCircle2 } from "lucide-react";
+import { BarChart3, Clock, Cpu, Info, CheckCircle2, Download } from "lucide-react";
 import { formatShortTime, formatTimestamp } from "@/lib/utils";
 
 export const revalidate = 0;
@@ -41,6 +41,15 @@ export default async function AnalyticsPage() {
             Aggregated telemetry, motion frequency trends, and AI classification metrics
           </p>
         </div>
+
+        <a
+          href="/api/analytics/export"
+          download="watch-telemetry.csv"
+          className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-black font-semibold text-xs flex items-center gap-1.5 transition-colors shadow-sm shadow-emerald-700/30"
+        >
+          <Download className="w-3.5 h-3.5" />
+          Export CSV
+        </a>
       </div>
 
       {/* Primary Analytics Charts */}

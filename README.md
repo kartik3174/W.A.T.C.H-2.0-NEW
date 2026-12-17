@@ -288,6 +288,14 @@ Testing documentation: [docs/TESTING_GUIDE.md](docs/TESTING_GUIDE.md).
 
 ## 13. Deployment Guidance
 
-- **Frontend & APIs:** Deploy to [Vercel](https://vercel.com/) or a containerized Node.js environment. Set `WATCH_MODE=hardware` and provide Firebase credentials in project settings.
+- **Docker Compose Stack (`web` + `wildlife-ai`):**
+  1. Export required environment variables (`SESSION_SECRET`, `API_DEVICE_TOKEN`, and optional `AI_SERVICE_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `ALERT_WEBHOOK_URL`) in your shell or `.env` file (never commit secrets).
+  2. Build and start both containers:
+     ```bash
+     docker compose up --build -d
+     ```
+  3. Snapshot captures persist in `./apps/web/storage/captures` and `./apps/web/storage/uploads`. `wildlife-ai` runs on the internal `watch-internal` network (`http://wildlife-ai:8000`) authenticated via `X-Service-Token`.
+  4. **USB Bridge on Windows:** Run `tools/usb_bridge/bridge.py` natively on the Windows host (`.\start-watch-usb.ps1`) rather than inside Docker so it has direct access to the CH340 `COM` port (`VID 1A86:7523`, fallback `COM4`).
+- **Frontend & APIs:** Deploy to [Vercel](https://vercel.com/) or a containerized Node.js environment. Set `NEXT_PUBLIC_WATCH_MODE=hardware` and provide Firebase credentials in project settings.
 - **Firebase Persistence:** Follow [docs/FIREBASE_SETUP.md](docs/FIREBASE_SETUP.md) to configure Cloud Firestore and Storage security rules.
 - **Field Station:** Deploy the Python AI service on an edge computer (e.g. Raspberry Pi 5 or NVIDIA Jetson) situated on the same local field network as the ESP32-CAM nodes.

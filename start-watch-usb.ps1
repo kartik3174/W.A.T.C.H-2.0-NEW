@@ -8,10 +8,11 @@
 #>
 
 param(
-    [string]$ComPort = $(if ($env:COM_PORT) { $env:COM_PORT } else { "COM4" }),
+    [string]$ComPort = $(if ($env:WATCH_USB_PORT) { $env:WATCH_USB_PORT } elseif ($env:COM_PORT) { $env:COM_PORT } else { "COM4" }),
     [int]$BaudRate = $(if ($env:BAUD_RATE) { [int]$env:BAUD_RATE } else { 115200 }),
     [string]$BackendUrl = $(if ($env:BACKEND_URL) { $env:BACKEND_URL } else { "http://127.0.0.1:3000" }),
-    [string]$DeviceId = $(if ($env:DEVICE_ID) { $env:DEVICE_ID } else { "WATCH-CAM-001" })
+    [string]$DeviceId = $(if ($env:DEVICE_ID) { $env:DEVICE_ID } else { "WATCH-CAM-001" }),
+    [switch]$NoAutoDiscover
 )
 
 $ErrorActionPreference = "Stop"
@@ -47,20 +48,51 @@ if (-not $env:SESSION_SECRET) {
     Write-Host "[WARN] SESSION_SECRET is not set; Next.js auth routes require SESSION_SECRET in production." -ForegroundColor Yellow
 }
 
-# 2. Check COM port availability
-$AvailablePorts = [System.IO.Ports.SerialPort]::GetPortNames()
-Write-Host "[Check] Detected serial ports: $(if ($AvailablePorts.Count -gt 0) { $AvailablePorts -join ', ' } else { 'None' })"
-if ($AvailablePorts -notcontains $ComPort) {
-    Write-Host "[WARN] $ComPort is not currently detected. Verify ESP32-CAM-MB is plugged in and close Arduino IDE Serial Monitor." -ForegroundColor Yellow
-    Write-Host "       The USB bridge will start and retry automatically until $ComPort appears." -ForegroundColor Yellow
-} else {
-    Write-Host "[OK] $ComPort detected." -ForegroundColor Green
-}
-
-# 3. Check Python & bridge dependencies
+# 2. Check Python & bridge dependencies
 if (-not (Get-Command py -ErrorAction SilentlyContinue)) {
     Write-Host "[ERROR] Python launcher 'py' not found on PATH." -ForegroundColor Red
     exit 1
+}
+
+# 3. Check COM port availability & auto-detect CH340 (VID_1A86&PID_7523)
+$AvailablePorts = [System.IO.Ports.SerialPort]::GetPortNames()
+Write-Host "[Check] Detected serial ports: $(if ($AvailablePorts.Count -gt 0) { $AvailablePorts -join ', ' } else { 'None' })"
+
+$DetectedCh340Port = $null
+if (-not $NoAutoDiscover) {
+    try {
+        $Ch340PnP = Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue |
+            Where-Object { $_.PNPDeviceID -match "VID_1A86" -and $_.PNPDeviceID -match "PID_7523" -and $_.Name -match "\((COM\d+)\)" } |
+            Select-Object -First 1
+        if ($Ch340PnP -and $Ch340PnP.Name -match "\((COM\d+)\)") {
+            $DetectedCh340Port = $matches[1].ToUpperInvariant()
+            Write-Host "[OK] Auto-detected CH340 USB-to-Serial adapter on $DetectedCh340Port ($($Ch340PnP.Name))." -ForegroundColor Green
+        }
+    } catch {
+        Write-Host "[WARN] WMI PnP CH340 check skipped: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+
+    if (-not $DetectedCh340Port) {
+        try {
+            $PyCh340 = & py -c "import re; from serial.tools import list_ports; m=[p.device for p in list_ports.comports() if ((getattr(p,'vid',None)==0x1A86 and getattr(p,'pid',None)==0x7523) or (re.search(r'1A86',str(getattr(p,'hwid','')),re.I) and re.search(r'7523',str(getattr(p,'hwid','')),re.I)))]; print(m[0] if m else '')" 2>$null
+            if ($PyCh340 -and $PyCh340.Trim() -match "^COM\d+$") {
+                $DetectedCh340Port = $PyCh340.Trim().ToUpperInvariant()
+                Write-Host "[OK] pyserial detected CH340 adapter on $DetectedCh340Port." -ForegroundColor Green
+            }
+        } catch {
+            # Python discovery inside bridge.py will handle retries automatically
+        }
+    }
+}
+
+$ResolvedPort = if ($DetectedCh340Port) { $DetectedCh340Port } else { $ComPort }
+if (-not $DetectedCh340Port) {
+    if ($AvailablePorts -contains $ResolvedPort) {
+        Write-Host "[OK] Configured port $ResolvedPort detected (no CH340 VID_1A86&PID_7523 tag matched)." -ForegroundColor Green
+    } else {
+        Write-Host "[WARN] No CH340 (VID 1A86:7523) or $ResolvedPort currently detected. Verify ESP32-CAM-MB is plugged in and close Arduino IDE Serial Monitor." -ForegroundColor Yellow
+        Write-Host "       Starting bridge with fallback port $ResolvedPort and continuous CH340 auto-discovery." -ForegroundColor Yellow
+    }
 }
 
 # 4. Avoid duplicate Next.js process on port 3000
@@ -103,11 +135,18 @@ if ($ExistingBridge) {
 }
 
 # 6. Export bridge runtime config and start foreground USB bridge
-$env:COM_PORT = $ComPort
+$env:WATCH_USB_PORT = $ResolvedPort
+$env:COM_PORT = $ResolvedPort
 $env:BAUD_RATE = "$BaudRate"
 $env:BACKEND_URL = $BackendUrl
 $env:DEVICE_ID = $DeviceId
+$env:WATCH_USB_AUTO_DISCOVER = if ($NoAutoDiscover) { "false" } else { "true" }
 
-Write-Host "[Start] Starting Python USB bridge on $ComPort ($BaudRate baud) -> $BackendUrl..." -ForegroundColor Green
-& py "$BridgeScript"
+$BridgeArgs = @("$BridgeScript", "--port", "$ResolvedPort", "--baud", "$BaudRate", "--backend-url", "$BackendUrl", "--device-id", "$DeviceId")
+if ($NoAutoDiscover) {
+    $BridgeArgs += "--no-auto-discover"
+}
+
+Write-Host "[Start] Starting Python USB bridge on $ResolvedPort ($BaudRate baud, auto-discover=$(-not $NoAutoDiscover)) -> $BackendUrl..." -ForegroundColor Green
+& py @BridgeArgs
 

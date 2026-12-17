@@ -1,7 +1,7 @@
 import { EventService } from "@/lib/event-service";
 import { DeviceService } from "@/lib/device-service";
 import { ImageGalleryGrid } from "@/components/gallery/ImageGalleryGrid";
-import { Images } from "lucide-react";
+import { Images, Download } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -30,6 +30,15 @@ export default async function GalleryPage() {
             Browse motion captures with AI bounding boxes, species tags, and environmental telemetry
           </p>
         </div>
+
+        <a
+          href="/api/events/export"
+          download="watch-snapshots.zip"
+          className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-black font-semibold text-xs flex items-center gap-1.5 transition-colors shadow-sm shadow-emerald-700/30"
+        >
+          <Download className="w-3.5 h-3.5" />
+          Download Snapshot ZIP
+        </a>
       </div>
 
       <ImageGalleryGrid events={events} devices={deviceOptions} />

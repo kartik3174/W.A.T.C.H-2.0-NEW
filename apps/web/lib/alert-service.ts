@@ -49,6 +49,270 @@ export class AlertService {
     return combined.slice(0, limit);
   }
 
+  static validateWebhookUrl(rawUrl: string): { valid: boolean; error?: string } {
+    if (!rawUrl || typeof rawUrl !== "string") {
+      return { valid: false, error: "Webhook URL must be a non-empty string." };
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      return { valid: false, error: "Invalid webhook URL format." };
+    }
+
+    if (parsed.username || parsed.password) {
+      return { valid: false, error: "Webhook URLs with embedded credentials are forbidden." };
+    }
+
+    const allowlist = (process.env.ALERT_WEBHOOK_ALLOWLIST || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const hostLower = parsed.hostname.toLowerCase();
+    const isAllowlisted = allowlist.includes(hostLower);
+
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isAllowlisted)) {
+      return { valid: false, error: "Webhook URL must use HTTPS unless explicitly allowlisted." };
+    }
+
+    if (!isAllowlisted) {
+      if (
+        hostLower === "localhost" ||
+        hostLower.endsWith(".local") ||
+        hostLower.endsWith(".internal") ||
+        hostLower === "metadata.google.internal" ||
+        hostLower === "::1" ||
+        hostLower.startsWith("fe80:") ||
+        hostLower.startsWith("fc") ||
+        hostLower.startsWith("fd")
+      ) {
+        return { valid: false, error: "Webhook target points to a forbidden local or internal host." };
+      }
+
+      const ipv4Match = hostLower.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+      if (ipv4Match) {
+        const oct = [1, 2, 3, 4].map((i) => parseInt(ipv4Match[i], 10));
+        if (oct.some((o) => o < 0 || o > 255)) {
+          return { valid: false, error: "Invalid IPv4 address in webhook URL." };
+        }
+        const isBlockedIp =
+          oct[0] === 0 ||
+          oct[0] === 10 ||
+          oct[0] === 127 ||
+          (oct[0] === 169 && oct[1] === 254) ||
+          (oct[0] === 172 && oct[1] >= 16 && oct[1] <= 31) ||
+          (oct[0] === 192 && oct[1] === 168) ||
+          oct[0] >= 224;
+        if (isBlockedIp) {
+          return {
+            valid: false,
+            error: "Webhook target IP belongs to a private, loopback, link-local, or metadata range.",
+          };
+        }
+      }
+    }
+
+    return { valid: true };
+  }
+
+  static getExternalConfig(): {
+    enabled: boolean;
+    minConfidence: number;
+    allowedSpecies: string[];
+    webhookUrl: string;
+    telegramConfigured: boolean;
+    webhookConfigured: boolean;
+  } {
+    const g = globalThis as typeof globalThis & {
+      __watchExternalAlertConfig?: {
+        enabled: boolean;
+        minConfidence: number;
+        allowedSpecies: string[];
+        webhookUrl: string;
+      };
+    };
+
+    if (!g.__watchExternalAlertConfig) {
+      const envConf = parseFloat(process.env.ALERT_MIN_CONFIDENCE || "0.6");
+      const minConfidence = Number.isFinite(envConf) && envConf >= 0 && envConf <= 1 ? envConf : 0.6;
+      const envSpecies = (process.env.ALERT_ALLOWED_SPECIES || "")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      const envWebhook = (process.env.ALERT_WEBHOOK_URL || "").trim();
+
+      g.__watchExternalAlertConfig = {
+        enabled: true,
+        minConfidence,
+        allowedSpecies: envSpecies,
+        webhookUrl: envWebhook,
+      };
+    }
+
+    const cfg = g.__watchExternalAlertConfig;
+    const hasTelegram = Boolean(
+      (process.env.TELEGRAM_BOT_TOKEN || "").trim() && (process.env.TELEGRAM_CHAT_ID || "").trim()
+    );
+    const hasWebhook = Boolean(cfg.webhookUrl && this.validateWebhookUrl(cfg.webhookUrl).valid);
+
+    return {
+      ...cfg,
+      telegramConfigured: hasTelegram,
+      webhookConfigured: hasWebhook,
+    };
+  }
+
+  static getPublicExternalSettings() {
+    const cfg = this.getExternalConfig();
+    const chatId = (process.env.TELEGRAM_CHAT_ID || "").trim();
+    let webhookUrlMasked: string | null = null;
+    if (cfg.webhookUrl) {
+      try {
+        const u = new URL(cfg.webhookUrl);
+        webhookUrlMasked = `${u.protocol}//${u.host}/***`;
+      } catch {
+        webhookUrlMasked = "***";
+      }
+    }
+    return {
+      enabled: cfg.enabled,
+      minConfidence: cfg.minConfidence,
+      allowedSpecies: cfg.allowedSpecies,
+      telegramConfigured: cfg.telegramConfigured,
+      telegramChatIdMasked: chatId ? `***${chatId.slice(-4)}` : null,
+      webhookConfigured: cfg.webhookConfigured,
+      webhookUrlMasked,
+    };
+  }
+
+  static updateExternalConfig(params: {
+    enabled?: boolean;
+    minConfidence?: number;
+    allowedSpecies?: string[];
+    webhookUrl?: string;
+  }): { ok: boolean; error?: string } {
+    if (params.webhookUrl !== undefined && params.webhookUrl.trim() !== "") {
+      const check = this.validateWebhookUrl(params.webhookUrl);
+      if (!check.valid) {
+        return { ok: false, error: check.error };
+      }
+    }
+
+    const current = this.getExternalConfig();
+    const g = globalThis as typeof globalThis & {
+      __watchExternalAlertConfig?: {
+        enabled: boolean;
+        minConfidence: number;
+        allowedSpecies: string[];
+        webhookUrl: string;
+      };
+    };
+
+    g.__watchExternalAlertConfig = {
+      enabled: params.enabled ?? current.enabled,
+      minConfidence:
+        params.minConfidence !== undefined
+          ? Math.max(0, Math.min(1, params.minConfidence))
+          : current.minConfidence,
+      allowedSpecies:
+        params.allowedSpecies !== undefined
+          ? params.allowedSpecies.map((s) => s.trim().toLowerCase()).filter(Boolean)
+          : current.allowedSpecies,
+      webhookUrl: params.webhookUrl !== undefined ? params.webhookUrl.trim() : current.webhookUrl,
+    };
+
+    return { ok: true };
+  }
+
+  static shouldDispatchExternalAlert(alert: AlertItem): boolean {
+    const cfg = this.getExternalConfig();
+    if (!cfg.enabled) return false;
+
+    if (alert.type === "wildlife_detected") {
+      const confidence =
+        typeof alert.metadata?.confidence === "number" ? alert.metadata.confidence : 1;
+      if (confidence < cfg.minConfidence) {
+        return false;
+      }
+      if (cfg.allowedSpecies.length > 0) {
+        const label = String(alert.metadata?.label || "").trim().toLowerCase();
+        if (!label || !cfg.allowedSpecies.includes(label)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    return alert.severity === "critical" || alert.severity === "warning";
+  }
+
+  static async dispatchExternalNotifications(alert: AlertItem): Promise<{
+    telegramSent: boolean;
+    webhookSent: boolean;
+  }> {
+    const result = { telegramSent: false, webhookSent: false };
+    if (!this.shouldDispatchExternalAlert(alert)) {
+      return result;
+    }
+
+    const cfg = this.getExternalConfig();
+    const botToken = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
+    const chatId = (process.env.TELEGRAM_CHAT_ID || "").trim();
+
+    if (botToken && chatId) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      try {
+        const text = `[W.A.T.C.H ${alert.severity.toUpperCase()}] ${alert.title}\n${alert.message}${
+          alert.deviceId ? `\nNode: ${alert.deviceId}` : ""
+        }`;
+        const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: chatId, text }),
+          signal: controller.signal,
+        });
+        result.telegramSent = res.ok;
+      } catch (err) {
+        console.warn("[AlertService] Telegram dispatch failed:", err instanceof Error ? err.message : "error");
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    if (cfg.webhookUrl && this.validateWebhookUrl(cfg.webhookUrl).valid) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      try {
+        const res = await fetch(cfg.webhookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: alert.id,
+            type: alert.type,
+            severity: alert.severity,
+            title: alert.title,
+            message: alert.message,
+            deviceId: alert.deviceId,
+            deviceName: alert.deviceName,
+            eventId: alert.eventId,
+            timestamp: alert.timestamp,
+            metadata: alert.metadata,
+          }),
+          signal: controller.signal,
+        });
+        result.webhookSent = res.ok;
+      } catch (err) {
+        console.warn("[AlertService] Webhook dispatch failed:", err instanceof Error ? err.message : "error");
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    return result;
+  }
+
   static async createAlert(params: {
     type: AlertType;
     severity: AlertSeverity;
@@ -94,6 +358,9 @@ export class AlertService {
         inMemoryAlerts.pop();
       }
     }
+
+    // Non-blocking external push dispatch
+    void this.dispatchExternalNotifications(alert).catch(() => {});
 
     return alert;
   }

@@ -4,7 +4,16 @@ export type TransportMode = "USB" | "Wi-Fi Fallback" | "Disconnected";
 
 export interface UsbQueuedCommand {
   id: string;
-  cmd: "CAPTURE_SNAPSHOT" | "STATUS" | "PING" | "BUZZER_ON" | "BUZZER_OFF" | "SET_MODE" | "REBOOT";
+  cmd:
+    | "CAPTURE_SNAPSHOT"
+    | "STATUS"
+    | "PING"
+    | "BUZZER_ON"
+    | "BUZZER_OFF"
+    | "SET_MODE"
+    | "START_USB_STREAM"
+    | "STOP_USB_STREAM"
+    | "REBOOT";
   mode?: "USB" | "WIFI" | "HYBRID";
   createdAt: string;
 }
@@ -216,8 +225,45 @@ export class UsbService {
     };
   }
 
+  static setPreviewFrame(deviceId: string, buffer: Buffer, width = 320, height = 240): void {
+    const g = globalThis as typeof globalThis & {
+      __watchUsbPreviewFrames?: Map<string, { buffer: Buffer; width: number; height: number; capturedAt: number }>;
+    };
+    if (!g.__watchUsbPreviewFrames) {
+      g.__watchUsbPreviewFrames = new Map();
+    }
+    g.__watchUsbPreviewFrames.set(deviceId, {
+      buffer,
+      width,
+      height,
+      capturedAt: Date.now(),
+    });
+  }
+
+  static getPreviewFrame(
+    deviceId: string,
+    ttlMs = 10_000
+  ): { buffer: Buffer; width: number; height: number; capturedAt: number } | null {
+    const g = globalThis as typeof globalThis & {
+      __watchUsbPreviewFrames?: Map<string, { buffer: Buffer; width: number; height: number; capturedAt: number }>;
+    };
+    const store = g.__watchUsbPreviewFrames;
+    if (!store) return null;
+    const entry = store.get(deviceId);
+    if (!entry) return null;
+    if (Date.now() - entry.capturedAt > ttlMs) {
+      store.delete(deviceId);
+      return null;
+    }
+    return entry;
+  }
+
   static clearAllForTests(): void {
     usbStates.clear();
+    const g = globalThis as typeof globalThis & {
+      __watchUsbPreviewFrames?: Map<string, { buffer: Buffer; width: number; height: number; capturedAt: number }>;
+    };
+    g.__watchUsbPreviewFrames?.clear();
   }
 }
 

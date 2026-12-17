@@ -46,8 +46,8 @@ function constantTimeEqualStrings(a: string, b: string): boolean {
 }
 
 /**
- * Cryptographic HMAC-SHA256 signature verification in Next.js Middleware.
- * Compatible with Edge and Node runtimes via standard Web Crypto API.
+ * Cryptographic HMAC-SHA256 signature verification in Next.js 16 Proxy.
+ * Compatible with Node and Web Crypto runtimes.
  */
 async function getValidatedSession(
   request: NextRequest
@@ -115,7 +115,7 @@ async function getValidatedSession(
   }
 }
 
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   // 1. Allow public static assets and auth routes
@@ -204,3 +204,4 @@ export const config = {
     "/((?!_next/static|_next/image|favicon.ico).*)",
   ],
 };
+

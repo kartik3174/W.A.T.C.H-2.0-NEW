@@ -84,6 +84,37 @@ export function UsbConnectionPanel({ deviceId = "WATCH-CAM-001" }: { deviceId?: 
     }
   };
 
+  const [usbStreamActive, setUsbStreamActive] = useState(false);
+  const [previewTick, setPreviewTick] = useState(0);
+
+  useEffect(() => {
+    if (!usbStreamActive) return;
+    const t = setInterval(() => {
+      setPreviewTick((n) => n + 1);
+    }, 350);
+    return () => clearInterval(t);
+  }, [usbStreamActive]);
+
+  const toggleUsbStream = async () => {
+    const nextAction = usbStreamActive ? "stop" : "start";
+    setBusyCmd("USB_STREAM");
+    try {
+      const res = await fetch("/api/usb/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceId, action: nextAction }),
+      });
+      if (res.ok) {
+        setUsbStreamActive(nextAction === "start");
+        setFeedback(`USB live preview ${nextAction === "start" ? "started (60s auto-timeout)" : "stopped"}`);
+      }
+    } catch {
+      setFeedback("Failed to toggle USB live preview");
+    } finally {
+      setBusyCmd(null);
+    }
+  };
+
   const transport = status?.transportMode || "Disconnected";
   const isUsbActive = transport === "USB" && Boolean(status?.esp32Verified);
   const isWifiFallback = transport === "Wi-Fi Fallback";
@@ -135,6 +166,19 @@ export function UsbConnectionPanel({ deviceId = "WATCH-CAM-001" }: { deviceId?: 
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleUsbStream}
+            disabled={busyCmd !== null}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors border ${
+              usbStreamActive
+                ? "bg-rose-950/80 hover:bg-rose-900 text-rose-200 border-rose-600/50"
+                : "bg-[#111f16] hover:bg-[#182d20] text-emerald-300 border-[#1b3223]"
+            }`}
+          >
+            <Radio className="w-3.5 h-3.5" />
+            {usbStreamActive ? "Stop USB Preview" : "USB Live Preview"}
+          </button>
           <button
             type="button"
             onClick={() => sendCommand("CAPTURE_SNAPSHOT")}
@@ -235,6 +279,19 @@ export function UsbConnectionPanel({ deviceId = "WATCH-CAM-001" }: { deviceId?: 
             {status?.lastError && <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
             {feedback || status?.lastError}
           </span>
+        </div>
+      )}
+
+      {usbStreamActive && (
+        <div className="mt-3 rounded-lg overflow-hidden border border-[#1b3223] bg-[#080f0b] p-2">
+          <div className="text-[10px] font-mono text-emerald-400 mb-1.5">
+            USB LIVE PREVIEW (/api/usb/frame/{deviceId})
+          </div>
+          <img
+            src={`/api/usb/frame/${encodeURIComponent(deviceId)}?t=${previewTick}`}
+            alt={`USB Live Preview ${deviceId}`}
+            className="w-full max-h-64 object-contain rounded bg-black"
+          />
         </div>
       )}
     </div>

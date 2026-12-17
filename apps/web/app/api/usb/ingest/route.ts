@@ -23,6 +23,7 @@ const UsbIngestSchema = z.object({
     "HEARTBEAT",
     "MOTION_EVENT",
     "CAMERA_SNAPSHOT",
+    "CAMERA_FRAME",
     "ERROR",
   ]),
   deviceId: z.string().min(1).max(64),
@@ -309,6 +310,50 @@ export async function POST(request: NextRequest) {
           lastError: null,
         });
         resultData = { event: savedEvent };
+        break;
+      }
+
+      case "CAMERA_FRAME": {
+        const imageBase64 = typeof p.imageBase64 === "string" ? p.imageBase64 : "";
+        if (!imageBase64) {
+          return NextResponse.json(
+            { error: "ValidationError", message: "imageBase64 is required for CAMERA_FRAME" },
+            { status: 400 }
+          );
+        }
+
+        const imageBuffer = Buffer.from(imageBase64, "base64");
+        if (imageBuffer.length === 0 || imageBuffer.length > MAX_IMAGE_SIZE_BYTES) {
+          return NextResponse.json(
+            { error: "PayloadTooLarge", message: "Preview frame exceeds size bounds" },
+            { status: 413 }
+          );
+        }
+
+        const magicCheck = validateImageMagicBytes(imageBuffer);
+        if (!magicCheck.valid || magicCheck.format !== "jpeg") {
+          return NextResponse.json(
+            { error: "InvalidMedia", message: magicCheck.error || "Invalid JPEG signature" },
+            { status: 415 }
+          );
+        }
+
+        const width = typeof p.width === "number" ? p.width : 320;
+        const height = typeof p.height === "number" ? p.height : 240;
+        UsbService.setPreviewFrame(safeDeviceId, imageBuffer, width, height);
+
+        UsbService.updateFromBridge({
+          deviceId: safeDeviceId,
+          comPort: data.comPort,
+          baudRate: data.baudRate,
+          bridgeConnected: true,
+          esp32FrameReceived: true,
+          eventType: data.eventType,
+          receivedImages: data.receivedImages,
+          serialErrors: data.serialErrors,
+          lastError: null,
+        });
+        resultData = { previewStored: true, bytes: imageBuffer.length };
         break;
       }
 

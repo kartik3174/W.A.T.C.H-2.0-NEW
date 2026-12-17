@@ -92,6 +92,17 @@ public:
   float getTemperature() const { return _currentData.isValid ? _currentData.temperature : NAN; }
   float getHumidity() const { return _currentData.isValid ? _currentData.humidity : NAN; }
   bool isValid() const { return _currentData.isValid; }
+
+  bool setSampleInterval(unsigned long ms) {
+    if (ms < 2000 || ms > 300000) return false;
+    _sampleIntervalMs = ms;
+    Serial.printf("[Sensor] Sample interval updated to %lu ms\n", _sampleIntervalMs);
+    return true;
+  }
+
+  unsigned long getSampleInterval() const {
+    return _sampleIntervalMs;
+  }
 };
 
 #endif // SENSOR_MANAGER_H

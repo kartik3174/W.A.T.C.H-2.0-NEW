@@ -11,12 +11,14 @@ Next.js backend (/api/usb/ingest) authenticated via X-Device-Token.
 
 from __future__ import annotations
 
+import argparse
 import base64
 from dataclasses import dataclass, field
 from enum import IntEnum
 import json
 import logging
 import os
+import re
 import signal
 import struct
 import sys
@@ -26,6 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 import serial
 from serial import SerialException
+from serial.tools import list_ports
 
 
 logging.basicConfig(
@@ -35,6 +38,8 @@ logging.basicConfig(
 logger = logging.getLogger("watch.usb_bridge")
 
 
+CH340_VID = 0x1A86
+CH340_PID = 0x7523
 SYNC_BYTE_0 = 0xAA
 SYNC_BYTE_1 = 0x55
 SYNC_BYTES = bytes([SYNC_BYTE_0, SYNC_BYTE_1])
@@ -344,20 +349,140 @@ class SnapshotAssembler:
         )
 
 
+def _env_bool(name: str, default: bool = True) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def is_ch340_port(port_info: Any) -> bool:
+    """Return True if a serial ListPortInfo represents a WCH CH340 chip (VID 1A86:7523)."""
+    vid = getattr(port_info, "vid", None)
+    pid = getattr(port_info, "pid", None)
+    if vid is not None and pid is not None:
+        try:
+            vid_int = int(vid, 16) if isinstance(vid, str) else int(vid)
+            pid_int = int(pid, 16) if isinstance(pid, str) else int(pid)
+            if vid_int == CH340_VID and pid_int == CH340_PID:
+                return True
+        except (ValueError, TypeError):
+            pass
+
+    hwid = str(getattr(port_info, "hwid", "") or "")
+    if re.search(r"VID[_:=]?1A86", hwid, re.IGNORECASE) and re.search(r"PID[_:=]?7523", hwid, re.IGNORECASE):
+        return True
+    return False
+
+
+def _format_vid_pid(port_info: Any) -> str:
+    vid = getattr(port_info, "vid", None)
+    pid = getattr(port_info, "pid", None)
+    if vid is not None and pid is not None:
+        try:
+            vid_int = int(vid, 16) if isinstance(vid, str) else int(vid)
+            pid_int = int(pid, 16) if isinstance(pid, str) else int(pid)
+            return f"VID={vid_int:04X}, PID={pid_int:04X}"
+        except (ValueError, TypeError):
+            pass
+    hwid = str(getattr(port_info, "hwid", "") or "").strip()
+    return f"HWID={hwid or 'unknown'}"
+
+
+def resolve_serial_port(configured_port: str = "COM4", auto_discover: bool = True) -> str:
+    """
+    Scan connected serial devices for a CH340 (VID 1A86:7523) adapter.
+    Falls back cleanly to `configured_port` (default COM4) if none is found
+    or when auto_discover is disabled.
+    """
+    target_fallback = (configured_port or "COM4").strip() or "COM4"
+
+    if not auto_discover:
+        logger.info("Serial auto-discovery disabled; using configured port %s.", target_fallback)
+        return target_fallback
+
+    try:
+        ports = list(list_ports.comports())
+    except Exception as exc:
+        logger.warning("Failed to enumerate serial ports (%s); falling back to %s.", exc, target_fallback)
+        return target_fallback
+
+    ch340_matches = [p for p in ports if is_ch340_port(p) and getattr(p, "device", None)]
+    ch340_matches.sort(key=lambda p: str(getattr(p, "device", "")).upper())
+
+    if ch340_matches:
+        preferred = next(
+            (p for p in ch340_matches if str(p.device).upper() == target_fallback.upper()),
+            None,
+        )
+        chosen = preferred or ch340_matches[0]
+        desc = str(getattr(chosen, "description", "") or "USB-SERIAL CH340")
+        if len(ch340_matches) > 1:
+            names = ", ".join(str(p.device) for p in ch340_matches)
+            logger.info("Multiple CH340 ports detected (%s); selecting %s.", names, chosen.device)
+
+        if str(chosen.device).upper() != target_fallback.upper():
+            configured_present = any(
+                str(getattr(p, "device", "")).upper() == target_fallback.upper() for p in ports
+            )
+            reason = (
+                f"configured port {target_fallback} is not a CH340"
+                if configured_present
+                else f"configured port {target_fallback} is absent"
+            )
+            logger.info(
+                "Auto-detected CH340 device on %s (%s, desc='%s'; %s).",
+                chosen.device,
+                _format_vid_pid(chosen),
+                desc,
+                reason,
+            )
+        else:
+            logger.info(
+                "Auto-detected CH340 device on %s (%s, desc='%s').",
+                chosen.device,
+                _format_vid_pid(chosen),
+                desc,
+            )
+        return str(chosen.device)
+
+    logger.info(
+        "No CH340 device (VID 1A86:7523) found across %d enumerated port(s); falling back to configured port %s.",
+        len(ports),
+        target_fallback,
+    )
+    return target_fallback
+
+
 @dataclass
 class BridgeConfig:
-    com_port: str = field(default_factory=lambda: os.environ.get("COM_PORT") or os.environ.get("WATCH_COM_PORT") or "COM4")
-    baud_rate: int = field(default_factory=lambda: int(os.environ.get("BAUD_RATE") or os.environ.get("WATCH_BAUD_RATE") or "115200"))
-    backend_url: str = field(default_factory=lambda: (os.environ.get("BACKEND_URL") or os.environ.get("WATCH_BACKEND_URL") or "http://127.0.0.1:3000").rstrip("/"))
-    device_id: str = field(default_factory=lambda: os.environ.get("DEVICE_ID") or os.environ.get("WATCH_DEVICE_ID") or "WATCH-CAM-001")
+    com_port: str = field(
+        default_factory=lambda: os.environ.get("WATCH_USB_PORT")
+        or os.environ.get("COM_PORT")
+        or os.environ.get("WATCH_COM_PORT")
+        or "COM4"
+    )
+    baud_rate: int = field(
+        default_factory=lambda: int(os.environ.get("BAUD_RATE") or os.environ.get("WATCH_BAUD_RATE") or "115200")
+    )
+    backend_url: str = field(
+        default_factory=lambda: (
+            os.environ.get("BACKEND_URL") or os.environ.get("WATCH_BACKEND_URL") or "http://127.0.0.1:3000"
+        ).rstrip("/")
+    )
+    device_id: str = field(
+        default_factory=lambda: os.environ.get("DEVICE_ID") or os.environ.get("WATCH_DEVICE_ID") or "WATCH-CAM-001"
+    )
     device_token: str = field(default_factory=lambda: os.environ.get("API_DEVICE_TOKEN") or "")
+    auto_discover: bool = field(default_factory=lambda: _env_bool("WATCH_USB_AUTO_DISCOVER", True))
 
 
 class UsbBridge:
-    """Manages COM4 serial port connection, protocol exchange, and Next.js ingestion."""
+    """Manages CH340/COM4 serial port connection, protocol exchange, and Next.js ingestion."""
 
     def __init__(self, config: BridgeConfig) -> None:
         self.config = config
+        self._active_port = config.com_port
         self.parser = FrameParser()
         self.assembler = SnapshotAssembler()
         self.session = requests.Session()
@@ -368,6 +493,23 @@ class UsbBridge:
         self._last_bridge_sync_at = 0.0
         self._received_images = 0
         self._serial_errors = 0
+        self._latest_preview_frame: Optional[CompletedSnapshot] = None
+
+    def _flush_latest_preview(self) -> None:
+        frame = self._latest_preview_frame
+        if frame is None:
+            return
+        self._latest_preview_frame = None
+        self._post_ingest(
+            "CAMERA_FRAME",
+            {
+                "deviceId": frame.device_id,
+                "imageId": frame.image_id,
+                "width": frame.width,
+                "height": frame.height,
+                "imageBase64": base64.b64encode(frame.jpeg_bytes).decode("ascii"),
+            },
+        )
 
     def stop(self) -> None:
         self._running = False
@@ -377,10 +519,18 @@ class UsbBridge:
         self._seq += 1
         return seq
 
-    def _open_serial(self) -> serial.Serial:
+    def _resolve_active_port(self) -> str:
+        self._active_port = resolve_serial_port(
+            configured_port=self.config.com_port,
+            auto_discover=self.config.auto_discover,
+        )
+        return self._active_port
+
+    def _open_serial(self, port_name: Optional[str] = None) -> serial.Serial:
         """Open COM port with DTR=False, RTS=False to avoid resetting ESP32-CAM-MB."""
+        target_port = port_name or self._active_port or self.config.com_port
         ser = serial.Serial()
-        ser.port = self.config.com_port
+        ser.port = target_port
         ser.baudrate = self.config.baud_rate
         ser.timeout = 0.1
         ser.write_timeout = 1.0
@@ -404,7 +554,7 @@ class UsbBridge:
             return True
         except SerialException as exc:
             self._serial_errors += 1
-            logger.warning("Serial write failed on %s: %s", self.config.com_port, exc)
+            logger.warning("Serial write failed on %s: %s", self._active_port, exc)
             return False
 
     def _send_ack(self, acked_seq: int, acked_type: int, status: int = 0) -> None:
@@ -424,7 +574,7 @@ class UsbBridge:
         body = {
             "eventType": event_type,
             "deviceId": str(payload.get("deviceId") or self.config.device_id),
-            "comPort": self.config.com_port,
+            "comPort": self._active_port or self.config.com_port,
             "baudRate": self.config.baud_rate,
             "transportMode": "USB",
             "receivedImages": self._received_images,
@@ -463,6 +613,12 @@ class UsbBridge:
                 logger.warning("Rejected CAMERA_FRAME seq=%d: %s", frame.seq, err)
                 return
             if completed is not None:
+                if completed.image_id.startswith("PREVIEW-") or completed.source == "preview":
+                    # Latest-frame-wins: overwrite any older un-flushed preview frame
+                    self._latest_preview_frame = completed
+                    self._flush_latest_preview()
+                    return
+
                 self._received_images += 1
                 logger.info(
                     "Assembled JPEG snapshot %s (%d bytes, %dx%d, source=%s)",
@@ -522,10 +678,11 @@ class UsbBridge:
         backoff = 1.0
         while self._running:
             try:
-                logger.info("Opening %s at %d baud (DTR=False, RTS=False)...", self.config.com_port, self.config.baud_rate)
-                self._serial = self._open_serial()
+                target_port = self._resolve_active_port()
+                logger.info("Opening %s at %d baud (DTR=False, RTS=False)...", target_port, self.config.baud_rate)
+                self._serial = self._open_serial(target_port)
                 backoff = 1.0
-                logger.info("Connected to %s.", self.config.com_port)
+                logger.info("Connected to %s.", target_port)
 
                 # Notify backend USB bridge connected and handshake with ESP32
                 self._send_command({"cmd": "HELLO", "host": "usb_bridge"})
@@ -552,7 +709,7 @@ class UsbBridge:
 
             except (SerialException, OSError, PermissionError) as exc:
                 self._serial_errors += 1
-                logger.warning("Serial link error on %s: %s. Retrying in %.1fs...", self.config.com_port, exc, backoff)
+                logger.warning("Serial link error on %s: %s. Retrying in %.1fs...", self._active_port, exc, backoff)
                 self._post_ingest("BRIDGE_STATUS", {"connected": False, "deviceId": self.config.device_id, "error": str(exc)})
                 time.sleep(backoff)
                 backoff = min(backoff * 2.0, 15.0)
@@ -568,8 +725,54 @@ class UsbBridge:
         logger.info("USB bridge stopped cleanly.")
 
 
-def main() -> None:
-    config = BridgeConfig()
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    default_cfg = BridgeConfig()
+    parser = argparse.ArgumentParser(description="W.A.T.C.H. v2.0 Python USB Serial Bridge")
+    parser.add_argument(
+        "--port",
+        dest="com_port",
+        default=default_cfg.com_port,
+        help=f"Configured fallback or target COM port (default: {default_cfg.com_port})",
+    )
+    parser.add_argument(
+        "--baud",
+        dest="baud_rate",
+        type=int,
+        default=default_cfg.baud_rate,
+        help=f"Serial baud rate (default: {default_cfg.baud_rate})",
+    )
+    parser.add_argument(
+        "--backend-url",
+        dest="backend_url",
+        default=default_cfg.backend_url,
+        help=f"Next.js backend URL (default: {default_cfg.backend_url})",
+    )
+    parser.add_argument(
+        "--device-id",
+        dest="device_id",
+        default=default_cfg.device_id,
+        help=f"Target ESP32 device ID (default: {default_cfg.device_id})",
+    )
+    parser.add_argument(
+        "--no-auto-discover",
+        dest="no_auto_discover",
+        action="store_true",
+        default=not default_cfg.auto_discover,
+        help="Disable automatic CH340 (VID 1A86:7523) discovery and strictly use --port",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> None:
+    args = parse_args(argv)
+    config = BridgeConfig(
+        com_port=args.com_port,
+        baud_rate=args.baud_rate,
+        backend_url=args.backend_url.rstrip("/"),
+        device_id=args.device_id,
+        device_token=os.environ.get("API_DEVICE_TOKEN") or "",
+        auto_discover=not args.no_auto_discover,
+    )
     bridge = UsbBridge(config)
 
     def _handle_sig(_signum: int, _frame: Any) -> None:

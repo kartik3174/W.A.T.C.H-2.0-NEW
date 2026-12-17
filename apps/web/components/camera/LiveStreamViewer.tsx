@@ -138,6 +138,16 @@ export function LiveStreamViewer({
   const [isBuzzerSounding, setIsBuzzerSounding] = useState(false);
   const [audioAnnounce, setAudioAnnounce] = useState(true);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [useUsbPreview, setUseUsbPreview] = useState(false);
+  const [usbPreviewTick, setUsbPreviewTick] = useState(0);
+
+  useEffect(() => {
+    if (!useUsbPreview) return;
+    const t = setInterval(() => {
+      setUsbPreviewTick((n) => n + 1);
+    }, 350);
+    return () => clearInterval(t);
+  }, [useUsbPreview]);
   const [latestAnnouncement, setLatestAnnouncement] = useState<string | null>(null);
   const [activeDetections, setActiveDetections] = useState<ActiveDetection[]>([]);
   const [detectionHistory, setDetectionHistory] = useState<ActiveDetection[]>([]);
@@ -722,6 +732,28 @@ export function LiveStreamViewer({
 
         {/* AI, Buzzer & Stream Status Controls */}
         <div className="flex items-center gap-2">
+          {/* USB Live Preview vs Wi-Fi MJPEG Toggle */}
+          <button
+            type="button"
+            onClick={async () => {
+              const next = !useUsbPreview;
+              setUseUsbPreview(next);
+              await fetch("/api/usb/stream", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ deviceId: device.deviceId, action: next ? "start" : "stop" }),
+              }).catch(() => {});
+            }}
+            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition-colors ${
+              useUsbPreview
+                ? "bg-emerald-950/90 text-emerald-300 border-emerald-500/50"
+                : "bg-[#111f16] text-[#9cb5a6] border-[#1b3223] hover:text-white"
+            }`}
+            title="Switch between Wi-Fi MJPEG stream and USB Live Preview"
+          >
+            {useUsbPreview ? "Mode: USB Preview" : "Mode: Wi-Fi MJPEG"}
+          </button>
+
           {/* Buzzer Mute / Enable Toggle */}
           <button
             onClick={() => {

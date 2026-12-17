@@ -175,6 +175,19 @@ public:
     return false;
   }
 
+  bool setJpegQuality(int quality) {
+    if (!_initialized || quality < 8 || quality > 63) return false;
+    sensor_t* s = esp_camera_sensor_get();
+    if (s == nullptr) return false;
+    int result = s->set_quality(s, quality);
+    if (result == 0) {
+      Serial.printf("[Camera] JPEG quality updated to %d\n", quality);
+      return true;
+    }
+    Serial.println(F("[Camera] JPEG quality change failed."));
+    return false;
+  }
+
   void end() {
     if (_initialized) {
       esp_camera_deinit();

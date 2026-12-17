@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 import { createSessionToken } from "../lib/auth-service";
-import { middleware } from "../middleware";
+import { proxy } from "../proxy";
 import { GET as snapshotGetHandler } from "../app/api/camera/snapshot/route";
 import { GET as streamGetHandler } from "../app/api/camera/stream/route";
 import { GET as sensorsLatestHandler } from "../app/api/sensors/latest/route";
@@ -39,7 +39,7 @@ describe("Phase 1 P0 Security Hardening Verification", () => {
     process.env = { ...originalEnv };
   });
 
-  describe("SEC-002 & SEC-009: Edge Middleware Hardening", () => {
+  describe("SEC-002 & SEC-009: Next.js 16 Proxy Auth Hardening", () => {
     it("blocks unauthenticated requests to /api/camera/snapshot, /api/camera/stream, and /api/sensors/latest", async () => {
       const paths = [
         "http://localhost:3000/api/camera/snapshot?ip=10.101.3.205",
@@ -48,7 +48,7 @@ describe("Phase 1 P0 Security Hardening Verification", () => {
       ];
 
       for (const url of paths) {
-        const res = await middleware(new NextRequest(url));
+        const res = await proxy(new NextRequest(url));
         expect(res.status).toBe(401);
       }
     });
@@ -60,11 +60,11 @@ describe("Phase 1 P0 Security Hardening Verification", () => {
       const req = new NextRequest("http://localhost:3000/api/sensors/latest", {
         headers: { Cookie: `watch_session=${viewerToken}` },
       });
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(500);
 
       process.env.SESSION_SECRET = "watch-session-secret-change-in-production-salt-9812739";
-      const resDefault = await middleware(req);
+      const resDefault = await proxy(req);
       expect(resDefault.status).toBe(500);
     });
 
@@ -73,7 +73,7 @@ describe("Phase 1 P0 Security Hardening Verification", () => {
       const req = new NextRequest("http://localhost:3000/api/devices", {
         headers: { Cookie: `watch_session=${tampered}` },
       });
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(401);
     });
   });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Settings as SettingsIcon,
   ShieldCheck,
@@ -12,6 +12,7 @@ import {
   Save,
   CheckCircle2,
   AlertTriangle,
+  Send,
 } from "lucide-react";
 import { DEFAULT_THRESHOLDS } from "@watch/shared-types";
 
@@ -19,10 +20,74 @@ export default function SettingsPage() {
   const [thresholds, setThresholds] = useState(DEFAULT_THRESHOLDS);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
+  const [pushEnabled, setPushEnabled] = useState(true);
+  const [minConfidence, setMinConfidence] = useState(0.6);
+  const [allowedSpeciesText, setAllowedSpeciesText] = useState("");
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [telegramConfigured, setTelegramConfigured] = useState(false);
+  const [telegramChatMasked, setTelegramChatMasked] = useState<string | null>(null);
+  const [webhookMasked, setWebhookMasked] = useState<string | null>(null);
+  const [pushStatus, setPushStatus] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
+  const [savingPush, setSavingPush] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/alerts/settings", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.settings) return;
+        const s = data.settings;
+        setPushEnabled(Boolean(s.enabled));
+        if (typeof s.minConfidence === "number") setMinConfidence(s.minConfidence);
+        if (Array.isArray(s.allowedSpecies)) setAllowedSpeciesText(s.allowedSpecies.join(", "));
+        setTelegramConfigured(Boolean(s.telegramConfigured));
+        setTelegramChatMasked(s.telegramChatIdMasked || null);
+        setWebhookMasked(s.webhookUrlMasked || null);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleSaveThresholds = (e: React.FormEvent) => {
     e.preventDefault();
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 3000);
+  };
+
+  const handleSavePushSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPush(true);
+    setPushStatus(null);
+    try {
+      const species = allowedSpeciesText
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await fetch("/api/alerts/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: pushEnabled,
+          minConfidence,
+          allowedSpecies: species,
+          ...(webhookUrl.trim() !== "" ? { webhookUrl: webhookUrl.trim() } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.settings) {
+        setWebhookMasked(data.settings.webhookUrlMasked || null);
+        setWebhookUrl("");
+        setPushStatus({ type: "ok", msg: "Notification settings saved." });
+      } else {
+        setPushStatus({ type: "err", msg: data.message || `Save failed (${res.status})` });
+      }
+    } catch {
+      setPushStatus({ type: "err", msg: "Network error saving notification settings." });
+    } finally {
+      setSavingPush(false);
+    }
   };
 
   return (
@@ -143,6 +208,126 @@ export default function SettingsPage() {
             className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-black font-semibold text-xs flex items-center gap-1.5 transition-colors shadow-md shadow-emerald-700/30"
           >
             <Save className="w-3.5 h-3.5" /> Save Thresholds
+          </button>
+        </div>
+      </form>
+
+      {/* External Push Alerting (Telegram Bot & SSRF-Safe Webhook) */}
+      <form
+        onSubmit={handleSavePushSettings}
+        className="p-5 rounded-xl border border-[#1b3223] bg-[#0f1d14] space-y-4 shadow-lg"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Send className="w-4 h-4 text-emerald-400" />
+            <h3 className="font-bold text-sm text-white">External Push Notifications (Telegram &amp; Webhook)</h3>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs text-[#9cb5a6] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={pushEnabled}
+              onChange={(e) => setPushEnabled(e.target.checked)}
+              className="rounded border-[#1b3223] bg-[#09110c] text-emerald-500"
+            />
+            Enable External Push
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div className="p-3 rounded-lg bg-[#09110c] border border-[#15271c] flex items-center justify-between">
+            <div>
+              <span className="font-semibold text-white block">Telegram Bot</span>
+              <span className="text-[11px] text-[#5f7d6a] font-mono">
+                {telegramConfigured ? `Chat ${telegramChatMasked}` : "Set TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID"}
+              </span>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                telegramConfigured
+                  ? "bg-emerald-950 text-emerald-400 border-emerald-800"
+                  : "bg-zinc-900 text-zinc-400 border-zinc-700"
+              }`}
+            >
+              {telegramConfigured ? "CONFIGURED" : "UNSET"}
+            </span>
+          </div>
+
+          <div className="p-3 rounded-lg bg-[#09110c] border border-[#15271c] flex items-center justify-between">
+            <div>
+              <span className="font-semibold text-white block">HTTPS Webhook</span>
+              <span className="text-[11px] text-[#5f7d6a] font-mono truncate max-w-[220px] block">
+                {webhookMasked || "Not configured"}
+              </span>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                webhookMasked
+                  ? "bg-emerald-950 text-emerald-400 border-emerald-800"
+                  : "bg-zinc-900 text-zinc-400 border-zinc-700"
+              }`}
+            >
+              {webhookMasked ? "ACTIVE" : "NONE"}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-medium text-[#9cb5a6] mb-1">
+              Update Webhook URL (HTTPS, SSRF-protected)
+            </label>
+            <input
+              type="url"
+              placeholder="https://hooks.example.com/watch-alerts"
+              value={webhookUrl}
+              onChange={(e) => setWebhookUrl(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-[#09110c] border border-[#1b3223] text-xs text-white focus:outline-none focus:border-emerald-500 font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#9cb5a6] mb-1">
+              Min AI Confidence (0.0 – 1.0)
+            </label>
+            <input
+              type="number"
+              min="0"
+              max="1"
+              step="0.05"
+              value={minConfidence}
+              onChange={(e) => setMinConfidence(parseFloat(e.target.value) || 0)}
+              className="w-full px-3 py-2 rounded-lg bg-[#09110c] border border-[#1b3223] text-xs text-white focus:outline-none focus:border-emerald-500 font-mono"
+            />
+          </div>
+        </div>
+
+        <div className="text-xs">
+          <label className="block text-xs font-medium text-[#9cb5a6] mb-1">
+            Species Filter (comma-separated, leave blank for all species)
+          </label>
+          <input
+            type="text"
+            placeholder="e.g. tiger, leopard, elephant"
+            value={allowedSpeciesText}
+            onChange={(e) => setAllowedSpeciesText(e.target.value)}
+            className="w-full px-3 py-2 rounded-lg bg-[#09110c] border border-[#1b3223] text-xs text-white focus:outline-none focus:border-emerald-500 font-mono"
+          />
+        </div>
+
+        <div className="pt-1 flex items-center justify-between gap-3">
+          <span
+            className={`text-xs font-mono ${
+              pushStatus?.type === "err" ? "text-red-400" : "text-emerald-400"
+            }`}
+          >
+            {pushStatus?.msg || ""}
+          </span>
+          <button
+            type="submit"
+            disabled={savingPush}
+            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-black font-semibold text-xs flex items-center gap-1.5 transition-colors shadow-md shadow-emerald-700/30"
+          >
+            <Save className="w-3.5 h-3.5" /> Save Notification Rules
           </button>
         </div>
       </form>

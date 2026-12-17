@@ -1,0 +1,45 @@
+services:
+  wildlife-ai:
+    build:
+      context: .
+      dockerfile: services/wildlife-ai/Dockerfile
+    restart: unless-stopped
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8000"
+      AI_SERVICE_TOKEN: "${AI_SERVICE_TOKEN:-}"
+    expose:
+      - "8000"
+    networks:
+      - watch-internal
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      wildlife-ai:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: "production"
+      SESSION_SECRET: "${SESSION_SECRET:?SESSION_SECRET is required}"
+      API_DEVICE_TOKEN: "${API_DEVICE_TOKEN:?API_DEVICE_TOKEN is required}"
+      AI_SERVICE_URL: "http://wildlife-ai:8000"
+      AI_SERVICE_TOKEN: "${AI_SERVICE_TOKEN:-}"
+      NEXT_PUBLIC_WATCH_MODE: "${NEXT_PUBLIC_WATCH_MODE:-hardware}"
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
+      ALERT_WEBHOOK_URL: "${ALERT_WEBHOOK_URL:-}"
+    volumes:
+      - ./apps/web/storage/captures:/app/apps/web/storage/captures
+      - ./apps/web/storage/uploads:/app/apps/web/storage/uploads
+    networks:
+      - watch-internal
+
+networks:
+  watch-internal:
+    driver: bridge
+
