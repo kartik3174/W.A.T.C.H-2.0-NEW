@@ -4,5 +4,6 @@ pydantic>=2.6.0
 python-multipart>=0.0.9
 pillow>=10.2.0
 numpy>=1.26.0
-# Optional for full YOLO model inference (install via pip if hardware acceleration is available):
-# ultralytics>=8.1.0
+# Required for the production YOLO inference path. CPU inference is supported;
+# install a CUDA-compatible PyTorch build separately for GPU deployments.
+ultralytics>=8.3.0,<9
