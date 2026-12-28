@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import hmac
 import logging
 import io
+import os
 
 from .config import settings
 from .detector import (
@@ -18,6 +19,10 @@ from .schemas import DetectionResponse, HealthResponse, ModelInfoResponse
 logger = logging.getLogger("wildlife-ai-api")
 logging.basicConfig(level=logging.INFO)
 
+# Production must never silently disable service-to-service authentication.
+if os.getenv("NODE_ENV", "").lower() == "production" and not settings.service_token:
+    raise RuntimeError("AI_SERVICE_TOKEN must be configured in production.")
+
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024 # 10 MB
 READ_CHUNK_SIZE = 64 * 1024 # 64 KB
 
@@ -25,6 +30,8 @@ def verify_service_token(
     x_service_token: str | None = Header(default=None, alias="X-Service-Token")
 ):
     if not settings.service_token:
+        if os.getenv("NODE_ENV", "").lower() == "production":
+            raise HTTPException(status_code=503, detail="AI service authentication is not configured.")
         return
     if not x_service_token or not hmac.compare_digest(
         x_service_token.strip(), settings.service_token
