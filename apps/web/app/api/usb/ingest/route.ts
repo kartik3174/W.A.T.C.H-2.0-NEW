@@ -170,6 +170,13 @@ export async function POST(request: NextRequest) {
           humidity,
         });
 
+        if (!device) {
+          return NextResponse.json(
+            { error: "UnknownDevice", message: "Register the device with DEVICE_INFO before sending heartbeat events." },
+            { status: 404 }
+          );
+        }
+
         UsbService.updateFromBridge({
           deviceId: safeDeviceId,
           comPort: data.comPort,
