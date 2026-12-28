@@ -49,6 +49,13 @@ export async function POST(request: Request) {
       status: parsed.data.status,
     });
 
+    if (!updated) {
+      return NextResponse.json(
+        { success: false, error: "Device is not registered. Register it before sending heartbeats." },
+        { status: 404 }
+      );
+    }
+
     // If heartbeat also included sensor telemetry, ingest without duplicating sensor history points
     if (parsed.data.temperature !== undefined && parsed.data.temperature !== null) {
       const latest = await SensorService.getLatestReading(parsed.data.deviceId, { demoOverride: false });
