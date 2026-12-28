@@ -565,7 +565,7 @@ class UsbBridge:
         encoded = json.dumps(cmd_obj, separators=(",", ":")).encode("utf-8")
         self._send_serial_frame(MessageType.COMMAND, encoded)
 
-    def _post_ingest(self, event_type: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _post_ingest(self, event_type: str, payload: Dict[str, Any], seq: Optional[int] = None) -> Optional[Dict[str, Any]]:
         if not self.config.device_token:
             logger.error("API_DEVICE_TOKEN environment variable is missing; skipping backend upload.")
             return None
@@ -581,6 +581,8 @@ class UsbBridge:
             "serialErrors": self._serial_errors,
             "payload": payload,
         }
+        if seq is not None:
+            body["seq"] = seq
         try:
             resp = self.session.post(
                 url,
@@ -639,6 +641,7 @@ class UsbBridge:
                         "source": completed.source,
                         "imageBase64": base64.b64encode(completed.jpeg_bytes).decode("ascii"),
                     },
+                    seq=frame.seq,
                 )
             return
 
@@ -652,23 +655,23 @@ class UsbBridge:
 
         if mtype == MessageType.DEVICE_INFO:
             logger.info("ESP32 identified via USB: %s (%s)", data.get("deviceId"), data.get("sensor"))
-            self._post_ingest("DEVICE_INFO", data)
+            self._post_ingest("DEVICE_INFO", data, seq=frame.seq)
         elif mtype == MessageType.DEVICE_STATUS:
-            self._post_ingest("DEVICE_STATUS", data)
+            self._post_ingest("DEVICE_STATUS", data, seq=frame.seq)
         elif mtype == MessageType.SENSOR_DATA:
-            self._post_ingest("SENSOR_DATA", data)
+            self._post_ingest("SENSOR_DATA", data, seq=frame.seq)
         elif mtype == MessageType.HEARTBEAT:
-            self._post_ingest("HEARTBEAT", data)
+            self._post_ingest("HEARTBEAT", data, seq=frame.seq)
         elif mtype == MessageType.MOTION_EVENT:
             self._send_ack(frame.seq, mtype, 0)
             logger.info("Motion event received over USB: %s", data.get("eventId"))
-            self._post_ingest("MOTION_EVENT", data)
+            self._post_ingest("MOTION_EVENT", data, seq=frame.seq)
         elif mtype == MessageType.CAMERA_SNAPSHOT:
             ok = self.assembler.register_metadata(data, self.config.device_id)
             self._send_ack(frame.seq, mtype, 0 if ok else 1)
         elif mtype == MessageType.ERROR:
             logger.warning("ESP32 reported protocol error: %s", data)
-            self._post_ingest("ERROR", data)
+            self._post_ingest("ERROR", data, seq=frame.seq)
 
     def run(self) -> None:
         if not self.config.device_token:
