@@ -174,6 +174,12 @@ export async function POST(request: Request) {
     const aiUrl = process.env.AI_SERVICE_URL || "http://127.0.0.1:8000";
     const aiServiceToken = process.env.AI_SERVICE_TOKEN?.trim();
     const isProduction = process.env.NODE_ENV === "production";
+    if (isProduction && !aiServiceToken) {
+      return NextResponse.json(
+        { success: false, error: "AI service authentication is not configured." },
+        { status: 503 }
+      );
+    }
     let modelName = "YOLO-Wildlife-Service";
 
     try {
@@ -188,14 +194,17 @@ export async function POST(request: Request) {
         headers["X-Service-Token"] = aiServiceToken;
       }
 
-      const res = await fetch(`${aiUrl}/detect`, {
-        method: "POST",
-        headers,
-        body: pyFormData,
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeout);
+      let res: Response;
+      try {
+        res = await fetch(`${aiUrl}/detect`, {
+          method: "POST",
+          headers,
+          body: pyFormData,
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
 
       if (!res.ok) {
         const errorText = await res.text();
