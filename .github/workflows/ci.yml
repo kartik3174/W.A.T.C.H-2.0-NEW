@@ -21,7 +21,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: "npm"
 
       - name: Install workspace dependencies
@@ -29,6 +29,12 @@ jobs:
 
       - name: Production dependency security audit
         run: npm audit --omit=dev
+
+      - name: Run ESLint
+        run: npm --prefix apps/web run lint
+
+      - name: Run TypeScript validation
+        run: npm --prefix apps/web run typecheck
 
       - name: Run Vitest suite
         run: npm --prefix apps/web test
