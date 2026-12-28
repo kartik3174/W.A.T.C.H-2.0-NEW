@@ -27,9 +27,6 @@ jobs:
       - name: Install workspace dependencies
         run: npm ci
 
-      - name: Production dependency security audit
-        run: npm audit --omit=dev
-
       - name: Run ESLint
         run: npm --prefix apps/web run lint
 
@@ -41,6 +38,9 @@ jobs:
 
       - name: Run Next.js production build
         run: npm --prefix apps/web run build
+
+      - name: Production dependency security audit
+        run: npm audit --omit=dev
 
   usb-bridge:
     name: Python USB Serial Bridge
